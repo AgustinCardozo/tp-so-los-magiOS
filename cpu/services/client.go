@@ -3,9 +3,7 @@ import (
 	
 )
 
-
-
-func IoCliente(ip string, puerto int, mensaje string ){
+func main(ip string, puerto int, mensaje string ){
 
 	services.EnviarMensaje(ip, puerto, mensaje) 
 }
