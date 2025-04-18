@@ -16,6 +16,8 @@ import (
 )
 
 func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
 	if len(os.Args) < 3 {
 		slog.Error("Faltan los parámetros necesarios: archivo_pseudocodigo y tamaño_proceso")
 		fmt.Println("Uso: ./bin/kernel [archivo_pseudocodigo] [tamanio_proceso] [...args]")
@@ -37,7 +39,7 @@ func main() {
 	config.InitConfig("kernel/configs/kernel.json", &models.ConfigKernel)
 	log.InitLogger("./logs/kernel.log", models.ConfigKernel.LogLevel)
 
-	slog.Info(fmt.Sprintf("Puerto KERNEL: %d IP: %s", models.ConfigKernel.PortKernel, models.ConfigKernel.IpKernel))
+	logger.Info(fmt.Sprintf("Puerto KERNEL: %d IP: %s", models.ConfigKernel.PortKernel, models.ConfigKernel.IpKernel))
 
     //Iniciar el proceso en Memoria
 	err = services.InitializeMemoryProcess(pseudocodeFile, processSizeInt, additionalArgs)
