@@ -23,7 +23,7 @@ import (
 //		config.InitConfig("./test.json", &testConfig)
 //	}
 func InitConfig(filePath string, config interface{}) {
-	err := setupConfig(filePath, &config)
+	err := setupConfig(filePath, config)
 	if err != nil {
 		_ = fmt.Errorf("error al configurar el archivo %v", err)
 		panic(err)
