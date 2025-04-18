@@ -38,7 +38,7 @@ func RecibirMensaje(w http.ResponseWriter, r *http.Request) {
 
 //server
 func ConfigurarLogger() {
-	logFile, err := os.OpenFile("server.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
+	logFile, err := os.OpenFile("serverKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
 	if err != nil {
 		panic(err)
 	}
@@ -48,7 +48,7 @@ func ConfigurarLogger() {
 
 //Client
 func ConfigurarLogger() {
-	logFile, err := os.OpenFile("client.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
+	logFile, err := os.OpenFile("clientKernel.log", os.O_CREATE|os.O_APPEND|os.O_RDWR, 0666)
 	if err != nil {
 		panic(err)
 	}
@@ -57,8 +57,8 @@ func ConfigurarLogger() {
 }
 
 
-func IniciarConfiguracion(filePath string) *globals.Config {
-	var config *globals.Config
+func IniciarConfiguracion(filePath string) *models.Config {
+	var config *models.Config
 	configFile, err := os.Open(filePath)
 	if err != nil {
 		log.Fatal(err.Error())

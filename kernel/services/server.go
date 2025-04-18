@@ -1,13 +1,14 @@
+package main
+
 import (
 	 "net/http"
-	 "server/utils"
 )
 
 func main{
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/mensaje", utils.RecibirMensaje)
+	mux.HandleFunc("/mensaje", services.RecibirMensaje)
 
 
 	err := http.ListenAndServe(":8081", mux)
