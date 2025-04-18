@@ -20,6 +20,8 @@ type IoModule struct{
 	Port int    `json:"port"`
 }
 
+var ConnectedIOs = make(map[string]IoModule)
+
 type CPUInfo struct {
 	ID   string
 	IP   string

@@ -12,8 +12,8 @@ import (
 )
 
 var (
-	IoModules   = make([]models.IoModule, 0)
-	modulesLock = &sync.Mutex{}
+	ConnectedIOs   = make(map[string]models.IoModule)
+	modulesLock    = &sync.Mutex{}
 )
 
 func HandleIoHandshake(w http.ResponseWriter, r *http.Request) {
@@ -31,7 +31,7 @@ func HandleIoHandshake(w http.ResponseWriter, r *http.Request) {
 	}
 
 	modulesLock.Lock()
-	IoModules = append(IoModules, mod)
+	ConnectedIOs[mod.Name] = mod
 	modulesLock.Unlock()
 
 	slog.Info(fmt.Sprintf("IO conectado: %s (%s:%d)", mod.Name, mod.IP, mod.Port))
@@ -39,7 +39,7 @@ func HandleIoHandshake(w http.ResponseWriter, r *http.Request) {
 }
 
 func HandleCpuHandshake(w http.ResponseWriter, r *http.Request) {
-	slog.Info("Recibiendo handshake de la CPU")
+	//slog.Info("Recibiendo handshake de la CPU")
 	if r.Method != http.MethodPost {
 		http.Error(w, "Método no permitido", http.StatusMethodNotAllowed)
 		return
