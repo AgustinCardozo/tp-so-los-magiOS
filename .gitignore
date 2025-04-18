@@ -34,4 +34,4 @@ go.work.sum
 __debug_bin*
 
 # idea files
-**/.idea
+**/.ideabin/
