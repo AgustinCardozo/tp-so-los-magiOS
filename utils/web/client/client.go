@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 )
 
@@ -14,7 +13,7 @@ import (
 // Parámetros:
 //   - port: el puerto al que se hará la petición
 //   - ip: la IP o dominio del servidor
-//   - metodo: metodo HTTP
+//   - metodo: método HTTP
 //   - query: parte final de la URL
 //   - bodies ...[]byte: (opcional) body del request (usado por ejemplo en un POST/PUT), puede pasarse vacío.
 //
@@ -46,7 +45,7 @@ func DoRequest(port int, ip string, metodo string, query string, bodies ...[]byt
 
 	// Error Handler de la construcción de la request
 	if err != nil {
-		slog.Error(fmt.Sprintf("error creando request a ip: %s puerto: %d", ip, port))
+		fmt.Printf("error creando request a ip: %s puerto: %d\n", ip, port)
 		return nil, err
 	}
 
@@ -58,15 +57,14 @@ func DoRequest(port int, ip string, metodo string, query string, bodies ...[]byt
 
 	// Error handler de la request
 	if err != nil {
-		errorMsg := fmt.Errorf("error enviando request a ip: %s puerto: %d - %v", ip, port, err)
-		slog.Error(errorMsg.Error())
+		fmt.Printf("error enviando request a ip: %s puerto: %d\n", ip, port)
 		return nil, err
 	}
 
 	// Verificar el código de estado de la respuesta del servidor a nuestra request (de no ser OK)
 	if respuesta.StatusCode != http.StatusOK {
-		slog.Error(fmt.Sprintf("Status Error: %d", respuesta.StatusCode))
-		return respuesta, err
+		fmt.Printf("Status Error: %d\n", respuesta.StatusCode)
+		return nil, err
 	}
 	return respuesta, err
 }

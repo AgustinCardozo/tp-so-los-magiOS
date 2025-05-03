@@ -2,20 +2,18 @@ package handlers
 
 import (
 	"encoding/json"
-	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/services"
-	kernelModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	"net/http"
 )
 
 func SleepHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		ioModel.DeviceMutex.Lock()
+		//mx_interfaz.Lock()
 
 		//--------- RECIBE ---------
 
-		var deviceRequest kernelModel.DeviceRequest
+		var deviceRequest models.DeviceRequest
 
 		// Decodifica el request (codificado en formato json).
 		err := json.NewDecoder(request.Body).Decode(&deviceRequest)
@@ -29,12 +27,7 @@ func SleepHandler() func(http.ResponseWriter, *http.Request) {
 
 		//--------- RESPUESTA ---------
 
-		response := ioModel.DeviceResponse{
-			Pid:    deviceRequest.Pid,
-			Reason: "Fin de IO",
-		}
-
-		server.SendJsonResponse(writer, response)
-		ioModel.DeviceMutex.Unlock()
+		writer.WriteHeader(http.StatusOK)
+		//mx_interfaz.Unlock()
 	}
 }

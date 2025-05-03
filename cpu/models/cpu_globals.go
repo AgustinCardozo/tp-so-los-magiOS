@@ -2,7 +2,6 @@ package models
 
 type Config struct {
 	PortCpu          int    `json:"port_cpu"`
-	IpCpu            string `json:"ip_cpu"`
 	IpMemory         string `json:"ip_memory"`
 	PortMemory       int    `json:"port_memory"`
 	IpKernel         string `json:"ip_kernel"`
@@ -16,23 +15,3 @@ type Config struct {
 }
 
 var CpuConfig *Config
-
-type ExecuteInstructionRequest struct {
-	Pid    int
-	Values []string
-}
-
-// TODO: agregar los registros que consideremos necesarios
-type Registers struct {
-	PC uint
-}
-
-var CpuRegisters Registers
-var InterruptPending bool = false
-
-type CpuN struct {
-	Port   int
-	Ip     string
-	Id     int
-	IsFree bool
-}
