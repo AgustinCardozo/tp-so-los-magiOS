@@ -189,15 +189,15 @@ func DecodeAndExecute(pid int, instructions string, cpuConfig *models.Config, is
 		ExecuteRead(executeInstructionRequest)
 	case "GOTO":
 		ExecuteGoto(executeInstructionRequest)
-	case "IO":
-		syscallRequest = kernelModel.SyscallRequest{
-			Pid:    pid,
-			Type:   value[0],
-			Values: value[1:],
-		}
-		*isFinished = true
-		ExecuteSyscall(syscallRequest, cpuConfig)
-	case "INIT_PROC", "DUMP_MEMORY", "EXIT":
+	//case "IO":
+	//	syscallRequest = kernelModel.SyscallRequest{
+	//		Pid:    pid,
+	//		Type:   value[0],
+	//		Values: value[1:],
+	//	}
+	//	*isFinished = true
+	//	ExecuteSyscall(syscallRequest, cpuConfig)
+	case "INIT_PROC", "DUMP_MEMORY", "EXIT", "IO":
 		syscallRequest = kernelModel.SyscallRequest{
 			Pid:    pid,
 			Type:   value[0],
@@ -209,12 +209,12 @@ func DecodeAndExecute(pid int, instructions string, cpuConfig *models.Config, is
 		slog.Error(fmt.Sprintf("Unknown instruction type %s", value[0]))
 	}
 
-	if value[0] == "EXIT" {
-		*isFinished = true
-		return
-	}
-
-	if value[0] != "GOTO" {
+	//if value[0] == "EXIT" {
+	//	*isFinished = true
+	//	return
+	//}
+    //PC+ en cada instucción
+	if (value[0] != "GOTO" || *isFinished){
 		models.CpuRegisters.PC++
 	}
 
