@@ -197,11 +197,17 @@ func DecodeAndExecute(pid int, instructions string, cpuConfig *models.Config, is
 	//	}
 	//	*isFinished = true
 	//	ExecuteSyscall(syscallRequest, cpuConfig)
-	case "INIT_PROC", "DUMP_MEMORY", "EXIT", "IO":
+	case "INIT_PROC", "DUMP_MEMORY", "IO":
 		syscallRequest = kernelModel.SyscallRequest{
 			Pid:    pid,
 			Type:   value[0],
 			Values: value[1:],
+		}
+		*isFinished = true
+		ExecuteSyscall(syscallRequest, cpuConfig)
+	case "EXIT":
+		syscallRequest = kernelModel.SyscallRequest{
+			Type:   value[0],
 		}
 		*isFinished = true
 		ExecuteSyscall(syscallRequest, cpuConfig)
