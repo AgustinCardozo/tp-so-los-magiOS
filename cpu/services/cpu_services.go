@@ -58,9 +58,16 @@ func ExecuteSyscall(syscallRequest kernelModel.SyscallRequest, cpuConfig *models
 }
 
 func ExecuteNoop(request models.ExecuteInstructionRequest) {
+	//log obligatorio
+	slog.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s", request.Pid, request.Values[0]))
+
 	slog.Debug(fmt.Sprintf("[%d] Instrucción %s", request.Pid, request.Values[0]))
-	//TODO: implementar lógica para NOOP
+	slog.Debug(fmt.Sprintf("Valor inicial de PC: %d", models.CpuRegisters.PC))
+    
+	models.CpuRegisters.PC += 1
+	//slog.Debug(fmt.Sprintf("Valor actual de PC: %d", models.CpuRegisters.PC))
 }
+
 
 func ExecuteWrite(request models.ExecuteInstructionRequest) {
 	slog.Debug(fmt.Sprintf("[%d] Instrucción %s(%s, %s)", request.Pid, request.Values[0], request.Values[1], request.Values[2]))
@@ -68,8 +75,53 @@ func ExecuteWrite(request models.ExecuteInstructionRequest) {
 }
 
 func ExecuteRead(request models.ExecuteInstructionRequest) {
+	//log obligatorio
+	slog.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s - %s %s", request.Pid, request.Values[0], request.Values[1], request.Values[2]))
+	
 	slog.Debug(fmt.Sprintf("[%d] Instrucción %s(%s, %s)", request.Pid, request.Values[0], request.Values[1], request.Values[2]))
 	//TODO: implementar lógica para READ
+
+	logicalAddress, err := strconv.Atoi(request.Values[1])
+    if err != nil {
+	    slog.Error("Dirección lógica inválida")
+	    return
+    }
+
+    size, err := strconv.Atoi(request.Values[2])
+    if err != nil {
+	    slog.Error("Tamaño inválido")
+	    return
+    }
+
+	physicalAddress := TranslateAddress(logicalAddress)
+
+	readRequest := models.MemoryReadRequest{
+		Pid:             request.Pid,
+		PhysicalAddress: physicalAddress,
+		Size:            size,
+	}
+
+	jsonBody, err := json.Marshal(readRequest)
+    if err != nil {
+        slog.Error("No se pudo serializar la request a Memoria")
+        return
+    }
+	
+
+    response, err := client.DoRequest(models.CpuConfig.PortMemory, models.CpuConfig.IpMemory, "POST", "memoria/leerMemoria", jsonBody)
+	if err != nil {
+		slog.Error("Error al comunicarse con Memoria")
+		return
+	}
+
+	var memoryValue string
+    defer response.Body.Close()
+    if err := json.NewDecoder(response.Body).Decode(&memoryValue); err != nil {
+        slog.Error("No se pudo leer el valor de memoria")
+        return
+    }
+
+    slog.Info(fmt.Sprintf("## PID: %d - ACCIÓN: LEER - DIRECCIÓN FISICA: %d - Valor: %s", request.Pid, physicalAddress,memoryValue))
 }
 
 func ExecuteGoto(request models.ExecuteInstructionRequest) {

@@ -2,6 +2,7 @@ package models
 
 type Config struct {
 	PortMemory     int    `json:"port_memory"`
+	IpMemory       string  `json:"ip_memory"`
 	MemorySize     int    `json:"memory_size"`
 	PageSize       int    `json:"page_size"`
 	EntriesPerPage int    `json:"entries_per_page"`
@@ -34,5 +35,20 @@ type InstructionRequest struct {
 	PathName string
 }
 
+type MemoryInstructionRequest struct {
+	Pid              int
+	PhysicalAddress  int
+	Size             int
+}
+
+type Process struct {
+	Pid         int
+	BaseAddress int
+	Size        int
+}
+
+var ProcessTable = make(map[int]Process)
 var MemoryConfig *Config
 var InstructionsMap map[uint][]string
+var NextFreeAddress int = 0
+var UserMemory []byte //Espacio contiguo de memoria de usuario

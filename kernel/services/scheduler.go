@@ -42,7 +42,14 @@ func longTermScheduler() {
 			err := requestMemorySpace(process.PID, process.Size, process.PseudocodePath)
 			if err != nil {
 				slog.Warn("Memoria insuficiente para proceso", "PID", process.PID)
-				continue
+			}else{
+				models.QueueNew.Remove(0)
+				process.EstadoActual = models.EstadoReady
+		        process.UltimoCambio = time.Now()
+		        models.QueueReady.Add(process)
+
+				//log obligatorio
+				slog.Info(fmt.Sprintf("## PID %d Pasa del estado NEW al estado %s", process.PID, process.EstadoActual))
 			}
 		}
 
@@ -75,7 +82,8 @@ func scheduleFIFO() {
 	models.QueueNew.Remove(0)  // Elimina el primer proceso de la cola NEW
     process.EstadoActual = models.EstadoReady
 	models.QueueReady.Add(process)
-	slog.Info("Proceso movido a READY", "PID", process.PID)
+	//log obligatorio
+	slog.Info(fmt.Sprintf("## PID %d Pasa del estado NEW al estado %s", process.PID, process.EstadoActual))
 }
 
 func scheduleShortestFirst() {
@@ -107,5 +115,6 @@ func scheduleShortestFirst() {
     models.QueueNew.Remove(0)  // Eliminar el primer proceso de la cola NEW
     process.EstadoActual = models.EstadoReady
     models.QueueReady.Add(process)  // Agregarlo a la cola READY
-    slog.Info("Proceso movido a READY", "PID", process.PID)
+    //log obligatorio
+	slog.Info(fmt.Sprintf("## PID %d Pasa del estado NEW al estado %s", process.PID, process.EstadoActual))
 }

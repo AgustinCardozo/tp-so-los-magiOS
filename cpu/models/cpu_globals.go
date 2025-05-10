@@ -17,6 +17,13 @@ type Config struct {
 
 var CpuConfig *Config
 
+type MemoryConfig struct{
+	PageSize        int    `json:"page_size"`
+    EntriesPerPage  int    `json:"entries_per_page"`
+    NumberOfLevels  int    `json:"number_of_levels"`
+}
+var MemConfig *MemoryConfig
+
 type ExecuteInstructionRequest struct {
 	Pid    int
 	Values []string
@@ -37,4 +44,10 @@ type CpuN struct {
 	IsFree       bool
 	PIDExecuting int
 	PIDRafaga    float32
+}
+
+type MemoryReadRequest struct {
+	Pid              int
+	PhysicalAddress  int
+	Size             int
 }

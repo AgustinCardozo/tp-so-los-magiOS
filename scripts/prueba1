@@ -1,3 +1,3 @@
 NOOP
-INIT_PROC proceso1 256
+INIT_PROC scripts/prueba2 250
 EXIT
