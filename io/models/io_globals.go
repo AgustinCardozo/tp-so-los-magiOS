@@ -24,3 +24,8 @@ type DeviceResponse struct {
 	Pid    int
 	Reason string
 }
+//PETICION DE E/S
+type IORequest struct {
+	PID int `json:"pid"`
+	TimeIO int `json:"tiempo"`
+}

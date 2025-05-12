@@ -9,6 +9,7 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/list"
 )
 
+//ESTRUCTURA DEL KERNEL
 type Config struct {
 	IpMemory           string  `json:"ip_memory"`
 	PortMemory         int     `json:"port_memory"`
@@ -88,3 +89,10 @@ const (
 	NeedReplan    StatusCodePCB = 101
 	NeedInterrupt StatusCodePCB = 102
 )
+
+//REPRESENTAR DISPO
+type Device struct {
+    Name string `json:"name"`
+    Ip   string `json:"ip"`
+    Port int    `json:"port"`
+}

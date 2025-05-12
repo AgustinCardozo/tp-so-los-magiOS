@@ -23,6 +23,7 @@ const (
 )
 
 func main() {
+	//VERIFICACION DEL NOMBRE Y PUERTO 
 	if len(os.Args) < 3 {
 		slog.Error("no se indicó el nombre del dispositivo")
 		return
@@ -34,6 +35,7 @@ func main() {
 	config.InitConfig(ConfigPath, &models.IoConfig)
 	models.IoConfig.PortIo, _ = strconv.Atoi(ioPort)
 
+	//CONFIGURACION DE LOGGING 
 	logPath, err := log.BuildLogPath("io_%s", ioName)
 	if err != nil {
 		slog.Error("No se pudo construir el log path", "err", err)
@@ -50,6 +52,7 @@ func main() {
 	http.HandleFunc("GET /io", handlers.HandshakeHandler("IO en funcionamiento 🚀"))
 	http.HandleFunc("POST /io", ioHandler.SleepHandler())
 
+	//INICIO DEL SERVIDOR
 	err = server.InitServer(models.IoConfig.PortIo)
 	if err != nil {
 		slog.Error(fmt.Sprintf("error initializing server: %v", err))

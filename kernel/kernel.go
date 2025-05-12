@@ -58,9 +58,9 @@ func main() {
 	/* ----------> ENDPOINTS <----------*/
 	http.HandleFunc("GET /", handlers.HandshakeHandler("Bienvenido al módulo de Kernel"))
 	http.HandleFunc("GET /kernel", handlers.HandshakeHandler("Kernel en funcionamiento 🚀"))
-	http.HandleFunc("GET /kernel/dispositivos-conectados", kernelHandler.GetDevicesMapHandlers())
+	http.HandleFunc("GET /kernel/dispositivos-conectados", kernelHandler.GetDevicesMap())
 	http.HandleFunc("GET /kernel/cpus-conectadas", kernelHandler.GetCpuMapHandlers())
-	http.HandleFunc("POST /kernel/dispositivos", kernelHandler.ConnectIoHandler())
+	http.HandleFunc("POST /kernel/dispositivos", kernelHandler.DeviceRegisterHandler())
 	http.HandleFunc("POST /kernel/syscall", kernelHandler.ExecuteSyscallHandler())
 	http.HandleFunc("POST /kernel/cpus", kernelHandler.ConnectCpuHandler())
 	http.HandleFunc("POST /kernel/informar-io-finalizada", kernelHandler.FinishExecIOHandler())
