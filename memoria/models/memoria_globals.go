@@ -52,3 +52,8 @@ var MemoryConfig *Config
 var InstructionsMap map[uint][]string
 var NextFreeAddress int = 0
 var UserMemory []byte //Espacio contiguo de memoria de usuario
+
+type WriteRequest struct {
+	Address int    `json:"address"`
+	Data    string `json:"data"`
+}

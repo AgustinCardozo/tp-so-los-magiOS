@@ -20,7 +20,7 @@ func GetInstruction(request memoriaModel.InstructionRequest, cpuConfig *models.C
 	response, err := client.DoRequest(cpuConfig.PortMemory, cpuConfig.IpMemory, "GET", query, nil)
 
 	if err != nil {
-		slog.Error("error:", err)
+		slog.Error("error", "err", err)
 		panic(err)
 	}
 
@@ -30,7 +30,7 @@ func GetInstruction(request memoriaModel.InstructionRequest, cpuConfig *models.C
 	var instruction memoriaModel.InstructionsResponse
 	err = json.Unmarshal(responseBody, &instruction)
 	if err != nil {
-		slog.Error("error parseando el JSON: %v", err)
+		slog.Error("error parseando el JSON", "err", err)
 		return memoriaModel.InstructionsResponse{}
 	}
 
@@ -44,7 +44,7 @@ func ExecuteSyscall(syscallRequest kernelModel.SyscallRequest, cpuConfig *models
 	body, err := json.Marshal(syscallRequest)
 
 	if err != nil {
-		slog.Error("error:", err)
+		slog.Error("error", "err", err)
 		return
 	}
 
@@ -52,7 +52,7 @@ func ExecuteSyscall(syscallRequest kernelModel.SyscallRequest, cpuConfig *models
 	_, err = client.DoRequest(cpuConfig.PortKernel, cpuConfig.IpKernel, "POST", "kernel/syscall", body)
 
 	if err != nil {
-		slog.Error("error:", err)
+		slog.Error("error", "err", err)
 		return
 	}
 }
@@ -72,6 +72,47 @@ func ExecuteNoop(request models.ExecuteInstructionRequest) {
 func ExecuteWrite(request models.ExecuteInstructionRequest) {
 	slog.Debug(fmt.Sprintf("[%d] Instrucción %s(%s, %s)", request.Pid, request.Values[0], request.Values[1], request.Values[2]))
 	//TODO: implementar lógica para WRITE
+
+	//CONVERSION DIR LOG A FISICA
+	dirLogica, err := strconv.Atoi(request.Values[1])
+
+	if err != nil {
+		slog.Error("Error al convertir dirección lógica", "error", err)
+		return
+	}
+
+	dirFisica := TranslateAddress(dirLogica)
+
+	//SOLICITUD DE ESCRITURA
+	writeReq := models.WriteRequest{
+    PID:             request.Pid,
+    LogicalAddr:     dirLogica,
+    PhysicalAddress: dirFisica,
+    Data:           request.Values[2],
+}
+
+	body, err := json.Marshal(writeReq)
+	if err != nil {
+		slog.Error("Error al serializar WriteRequest", "error", err)
+		return
+	}
+
+	//PETICION HTTP A MEMORIA 
+	_, err = client.DoRequest(
+		models.CpuConfig.PortMemory,
+		models.CpuConfig.IpMemory,
+		"POST",
+		"memoria/write",
+		body,
+	)
+	if err != nil {
+		slog.Error("Fallo la escritura en Memoria", "error", err)
+		return
+	}
+
+	slog.Info("Escritura realizada con éxito", "direccion_fisica", dirFisica, "dato", request.Values[2])
+
+	models.CpuRegisters.PC += 1
 }
 
 func ExecuteRead(request models.ExecuteInstructionRequest) {
@@ -132,7 +173,7 @@ func ExecuteGoto(request models.ExecuteInstructionRequest) {
 	result := value - 1
 
 	if value < 0 {
-		slog.Error(fmt.Sprintf("El valor de parámetros de GOTO no puede ser negativo"))
+		slog.Error("El valor de parámetros de GOTO no puede ser negativo")
 		return
 	}
 
@@ -149,7 +190,7 @@ func Fetch(request memoriaModel.InstructionRequest, cpuConfig *models.Config) st
 	response, err := client.DoRequest(cpuConfig.PortMemory, cpuConfig.IpMemory, "GET", query, nil)
 
 	if err != nil || response.StatusCode != http.StatusOK {
-		slog.Error("error:", err)
+		slog.Error("error", "err", err)
 		return ""
 	}
 

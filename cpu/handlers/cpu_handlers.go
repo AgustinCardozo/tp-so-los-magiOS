@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/services"
 	memoriaModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
@@ -61,7 +60,7 @@ func ExecuteHandler(cpuConfig *models.Config) func(http.ResponseWriter, *http.Re
 			return
 		}
 
-		instructions, _ := instructionResponse.Instruction[uint(instructionRequest.Pid)]
+		instructions := instructionResponse.Instruction[uint(instructionRequest.Pid)]
 		models.CpuRegisters.PC = 0
 		var isFinished bool = false
 		for _, instr := range instructions {

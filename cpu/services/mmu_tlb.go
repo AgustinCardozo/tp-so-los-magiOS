@@ -3,7 +3,7 @@ package services
 import (
 	"log/slog"
 	"encoding/json"
-	
+	"net/http"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
 
@@ -61,4 +61,41 @@ func intPow(base, exp int) int {
 		exp--
 	}
 	return result
+}
+
+func WriteToMemory(pid int, address int, data string, config *models.Config) error {
+	writeReq := models.WriteRequest{
+	PID:             pid, 
+	LogicalAddr:     address,    
+	PhysicalAddress: TranslateAddress(address),
+	Data:           data,
+}
+
+	body, err := json.Marshal(writeReq)
+	if err != nil {
+		slog.Error("Failed to serialize write request", "error", err)
+		return err
+	}
+	    slog.Debug("Write request sent to memory",
+        "address", address,
+        "data_length", len(data),
+    )
+
+	//PETICION HTTP
+    resp, err := client.DoRequest(
+        config.PortMemory,
+        config.IpMemory,
+        "POST",
+        "memoria/write",
+        body,
+    )
+    if err != nil || resp.StatusCode != http.StatusOK {
+        slog.Error("Memory write failed",
+            "error", err,
+            "status_code", resp.StatusCode,
+        )
+        return err
+    }
+
+    return nil
 }

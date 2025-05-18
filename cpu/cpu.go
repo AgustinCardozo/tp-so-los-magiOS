@@ -70,6 +70,7 @@ func main() {
 	http.HandleFunc("POST /cpu/process", cpuHandler.ExecuteHandler(models.CpuConfig)) //TODO: deprecado, borrar EP
 	http.HandleFunc("POST /cpu/exec", cpuHandler.ExecuteProcessHandler(models.CpuConfig))
 	http.HandleFunc("POST /cpu/interrupt", cpuHandler.InterruptProcessHandler(models.CpuConfig))
+	
 
 	err = server.InitServer(models.CpuConfig.PortCpu)
 	if err != nil {
