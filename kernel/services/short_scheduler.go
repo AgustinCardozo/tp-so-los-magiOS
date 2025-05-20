@@ -12,18 +12,19 @@ import (
 // Planificador de corto plazo
 func ShortTermScheduler() {
 	for {
-		if models.QueueReady.Size() == 0 && models.QueueBlocked.Size() == 0 {
-			time.Sleep(500 * time.Millisecond)
+		if models.QueueReady.Size() == 0 /*&& models.QueueBlocked.Size() == 0*/ {
+			//time.Sleep(5000 * time.Millisecond)
+			<-models.ExistsPcbInReady
 			continue
 		}
 
 		switch models.KernelConfig.SchedulerAlgorithm {
 		case "FIFO":
 			shortScheduleFIFO()
-		case "SJFSinDesalojo":
+		case "SJF":
 			sortByShortestTimeBurst()
 			shortScheduleSJFSinDesalojo()
-		case "SJFConDesalojo":
+		case "SRT":
 			sortByShortestTimeBurst()
 			shortScheduleSJFConDesalojo()
 		default:
@@ -65,7 +66,7 @@ func shortScheduleFIFO() {
 	slog.Debug(fmt.Sprintf("Asignando proceso PID=%d a CPU ID=%d", pcb.PID, cpu.Id))
 	models.ConnectedCpuMap.Set(key, cpu)
 
-	ExecuteProcess(pcb, cpu)
+	//ExecuteProcess(pcb, cpu) //si lo dejo entra en un ciclo infinito
 }
 
 func shortScheduleSJFSinDesalojo() {
@@ -98,7 +99,7 @@ func shortScheduleSJFSinDesalojo() {
 	slog.Debug(fmt.Sprintf("Asignando proceso PID=%d a CPU ID=%d", pcb.PID, cpu.Id))
 	models.ConnectedCpuMap.Set(key, cpu)
 
-	ExecuteProcess(pcb, cpu)
+	//ExecuteProcess(pcb, cpu)
 }
 
 func sortByShortestTimeBurst() {
@@ -142,5 +143,5 @@ func shortScheduleSJFConDesalojo() {
 	slog.Debug(fmt.Sprintf("Asignando proceso PID=%d a CPU ID=%d", pcb.PID, cpu.Id))
 	models.ConnectedCpuMap.Set(key, cpu)
 
-	ExecuteProcess(pcb, cpu)
+	//ExecuteProcess(pcb, cpu)
 }

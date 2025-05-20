@@ -32,7 +32,7 @@ func longTermScheduler() {
 		}
 
 		//0. Finalizar procesos pendientes en EXIT
-		if models.QueueExit.Size() > 0{
+		if models.QueueExit.Size() > 0 {
 			FinishProcess()
 			continue
 		}
@@ -43,9 +43,9 @@ func longTermScheduler() {
 			//	process := &pcb
 			//	admitProcess(process, models.QueueSuspReady, "SUSP_READY")
 			//	time.Sleep(500 * time.Millisecond)
-				continue
+			continue
 		}
-        
+
 		//2. Si no hay nada en NEW espera
 		if models.QueueNew.Size() == 0 {
 			time.Sleep(500 * time.Millisecond)
@@ -79,7 +79,12 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[models.PCB], es
 	process.EstadoActual = models.EstadoReady
 	process.UltimoCambio = time.Now()
 	models.QueueReady.Add(*process)
-    
+
+	select {
+	case models.ExistsPcbInReady <- struct{}{}:
+	default:
+	}
+
 	//log obligatorio
 	slog.Info(fmt.Sprintf("## PID %d pasa de %s a READY", process.PID, estadoOrigen))
 	runScheduler()

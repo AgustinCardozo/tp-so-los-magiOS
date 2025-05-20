@@ -90,3 +90,5 @@ const (
 	NeedReplan    StatusCodePCB = 101
 	NeedInterrupt StatusCodePCB = 102
 )
+
+var ExistsPcbInReady = make(chan struct{}, 1)
