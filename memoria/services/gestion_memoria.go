@@ -4,12 +4,9 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"sync"
 
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
 )
-
-var memoryLock sync.Mutex
 
 func ReserveMemory(pid uint, size int, path string) error {
 	// Calcula cuantas páginas necesita
@@ -17,14 +14,13 @@ func ReserveMemory(pid uint, size int, path string) error {
 	pageCount := int(math.Ceil(float64(size) / float64(pageSize)))
 
 	// Verifico que haya frames libres suficientes
-	memoryLock.Lock()
 	freeFramesCount := 0
-	for _, free := range models.FreeFrames {
+	freeFrames := models.GetFreeFrames() // Uso getter protegido
+	for _, free := range freeFrames {
 		if free {
 			freeFramesCount++
 		}
 	}
-	memoryLock.Unlock()
 	if freeFramesCount < pageCount {
 		err := fmt.Errorf("no hay suficientes frames libres para el proceso PID %d", pid)
 		slog.Error(err.Error())
@@ -65,12 +61,10 @@ func ReserveMemory(pid uint, size int, path string) error {
 	}
 
 	// Registrar los frames asignados en ProcessFramesTable para que swap pueda usarlo
-	memoryLock.Lock()
-	models.ProcessFramesTable[pid] = &models.ProcessFrames{
+	models.SetProcessFrames(pid, &models.ProcessFrames{
 		PID:    pid,
 		Frames: assignedFrames,
-	}
-	memoryLock.Unlock()
+	}) // Uso setter protegido
 
 	NewProcess(pid, size, pageCount, assignedFrames)
 
@@ -86,10 +80,9 @@ func MapPageToFrame(pid uint, pageNumber int, frame int) error {
 	// Obtener los índices que se usan para navegar por cada nivel de la tabla
 	indices := getPageIndices(pageNumber, numLevels, entriesPerLevel)
 
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
-	current := models.PageTables[pid]
+	// Uso setter/getter protegido para la tabla de páginas
+	table, _ := models.GetPageTable(pid)
+	current := table
 	if current == nil {
 		return fmt.Errorf("tabla de páginas no inicializada para PID %d", pid)
 	}
@@ -133,10 +126,9 @@ func MapPageToFrame(pid uint, pageNumber int, frame int) error {
 }
 
 func initializePageTables(pid uint) error {
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-	// Verificar que no exista una tabla ya creada para este proceso
-	if _, exists := models.PageTables[pid]; exists {
+	// Uso setter/getter protegido para la tabla de páginas
+	_, exists := models.GetPageTable(pid)
+	if exists {
 		return fmt.Errorf("ya existe una tabla de páginas para el PID %d", pid)
 	}
 	// Crear recursivamente la raíz de la tabla multinivel
@@ -144,7 +136,7 @@ func initializePageTables(pid uint) error {
 	if root == nil {
 		return fmt.Errorf("falló la creación de la tabla de páginas para PID %d", pid)
 	}
-	models.PageTables[pid] = root
+	models.SetPageTable(pid, root)
 	return nil
 }
 
@@ -167,9 +159,7 @@ func createPageTableLevel(currentLevel, maxLevels int) *models.PageTableLevel {
 }
 
 func NewProcess(pid uint, size int, pageCount int, assignedFrames []int) {
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
+	// Uso setters protegidos para ProcessTable y ProcessMetrics
 	pages := make([]models.PageEntry, pageCount)
 	for i := 0; i < pageCount; i++ {
 		pages[i] = models.PageEntry{
@@ -179,37 +169,28 @@ func NewProcess(pid uint, size int, pageCount int, assignedFrames []int) {
 			Modified: false,
 		}
 	}
-
-	models.ProcessTable[pid] = &models.Process{
+	models.SetProcess(pid, &models.Process{
 		Pid:     pid,
 		Size:    size,
 		Pages:   pages,
 		Metrics: &models.Metrics{},
-	}
-	models.ProcessMetrics[pid] = &models.Metrics{}
+	})
+	models.SetProcessMetrics(pid, &models.Metrics{})
 }
 
 func releaseFrames(pid uint, frames []int) {
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
+	// Uso setters para liberar frames y eliminar entradas
 	for _, f := range frames {
-		models.FreeFrames[f] = true
+		models.SetFreeFrame(f, true)
 	}
-
-	delete(models.PageTables, pid)
-	delete(models.InstructionsMap, pid)
-
-	// Limpiar también ProcessFramesTable
-	delete(models.ProcessFramesTable, pid)
+	models.DeletePageTable(pid)
+	models.DeleteInstructions(pid)
+	models.DeleteProcessFrames(pid)
 }
 
 func SearchFrame(pid uint, pages []int) int {
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
-	// Obtener la raíz de la tabla multinivel para el PID
-	pageTableRoot, exists := models.PageTables[pid]
+	// Uso getter protegido para la tabla de páginas
+	table, exists := models.GetPageTable(pid)
 	if !exists {
 		slog.Warn("Tabla de páginas no encontrada para PID", "pid", pid)
 		return -1
@@ -217,7 +198,7 @@ func SearchFrame(pid uint, pages []int) int {
 
 	for _, pageNumber := range pages {
 		//slog.Debug(fmt.Sprintf("BUSCANDO FRAME %d", pages))
-		frame, err := getFrameFromPageNumber(pid, pageTableRoot, pageNumber)
+		frame, err := getFrameFromPageNumber(pid, table, pageNumber)
 		if err == nil && frame != -1 {
 			// Retornamos el primer frame válido encontrado
 			slog.Debug(fmt.Sprintf("Frame enviado a CPU:%d", frame))
@@ -280,12 +261,11 @@ func getPageIndices(pageNumber int, levels int, entriesPerLevel int) []int {
 }
 
 func AllocateFrame() int {
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
-	for i, free := range models.FreeFrames {
+	// Uso getter y setter protegidos para FreeFrames
+	freeFrames := models.GetFreeFrames()
+	for i, free := range freeFrames {
 		if free {
-			models.FreeFrames[i] = false
+			models.SetFreeFrame(i, false)
 			//slog.Debug("Frame asignado", slog.Int("frame", i))
 			return i
 		}

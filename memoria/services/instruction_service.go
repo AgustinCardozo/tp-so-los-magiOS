@@ -103,7 +103,8 @@ func FindScriptByID(dir string, pid string) (string, error) {
 }
 
 func Read(pid uint, physicalAddress int, size int) ([]byte, error) {
-	process, ok := models.ProcessTable[pid]
+	// Uso getter protegido para ProcessTable
+	process, ok := models.GetProcess(pid)
 	if !ok {
 		return nil, ErrProcessNotFound
 	}
@@ -143,20 +144,22 @@ func readFromMemory(physicalAddress int, size int) ([]byte, error) {
 }
 
 func WriteToMemory(pid uint, physicalAddress int, data []byte) error {
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-	// Verificar que el proceso existe
-	if _, ok := models.ProcessTable[pid]; !ok {
+	// Uso getter protegido para ProcessTable y UserMemory
+	_, ok := models.GetProcess(pid)
+	if !ok {
 		return fmt.Errorf("proceso %d no encontrado", pid)
 	}
 
+	userMemory := models.GetUserMemory()
+
 	// Validación límites de memoria
-	if physicalAddress < 0 || physicalAddress+len(data) > len(models.UserMemory) {
+	if physicalAddress < 0 || physicalAddress+len(data) > len(userMemory) {
 		return fmt.Errorf("violación de memoria física en dirección %d", physicalAddress)
 	}
 
-	// Escribir en memoria física
-	copy(models.UserMemory[physicalAddress:physicalAddress+len(data)], data)
+	// Escribir en memoria física (protegido)
+	copy(userMemory[physicalAddress:physicalAddress+len(data)], data)
+	models.SetUserMemory(userMemory)
 
 	UpdatePageBit(pid, physicalAddress, "use")
 	UpdatePageBit(pid, physicalAddress, "modified")

@@ -1,5 +1,9 @@
 package models
 
+import (
+	"sync"
+)
+
 type Config struct {
 	PortMemory     int    `json:"port_memory"`
 	IpMemory       string `json:"ip_memory"`
@@ -142,4 +146,188 @@ type FrameInfo struct {
 type GroupedFrameInfo struct { // Renombrada para evitar conflicto con models.FrameInfo original
 	PID    uint  `json:"pid"`
 	Frames []int `json:"frames"` // Un slice de frames
+}
+
+// ------------------- CONCURRENCIA: Mutex y Getters/Setters -------------------
+var memoryMutex sync.RWMutex
+
+// GetProcessTable obtiene una copia del mapa de procesos de forma segura
+func GetProcessTable() map[uint]*Process {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	return ProcessTable
+}
+
+// GetProcess obtiene un proceso por PID de forma segura
+func GetProcess(pid uint) (*Process, bool) {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	p, ok := ProcessTable[pid]
+	return p, ok
+}
+
+// SetProcess actualiza o agrega un proceso de forma segura
+func SetProcess(pid uint, proc *Process) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	ProcessTable[pid] = proc
+}
+
+// DeleteProcess elimina un proceso de forma segura
+func DeleteProcess(pid uint) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	delete(ProcessTable, pid)
+}
+
+// GetProcessMetrics obtiene las métricas de un proceso de forma segura
+func GetProcessMetrics(pid uint) (*Metrics, bool) {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	m, ok := ProcessMetrics[pid]
+	return m, ok
+}
+
+// SetProcessMetrics actualiza las métricas de un proceso de forma segura
+func SetProcessMetrics(pid uint, m *Metrics) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	ProcessMetrics[pid] = m
+}
+
+// DeleteProcessMetrics elimina las métricas de un proceso de forma segura
+func DeleteProcessMetrics(pid uint) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	delete(ProcessMetrics, pid)
+}
+
+// GetPageTable obtiene la tabla de páginas de un proceso de forma segura
+func GetPageTable(pid uint) (*PageTableLevel, bool) {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	t, ok := PageTables[pid]
+	return t, ok
+}
+
+// SetPageTable actualiza la tabla de páginas de un proceso de forma segura
+func SetPageTable(pid uint, t *PageTableLevel) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	PageTables[pid] = t
+}
+
+// DeletePageTable elimina la tabla de páginas de un proceso de forma segura
+func DeletePageTable(pid uint) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	delete(PageTables, pid)
+}
+
+// GetInstructions obtiene las instrucciones de un proceso de forma segura
+func GetInstructions(pid uint) ([]string, bool) {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	inst, ok := InstructionsMap[pid]
+	return inst, ok
+}
+
+// SetInstructions actualiza las instrucciones de un proceso de forma segura
+func SetInstructions(pid uint, inst []string) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	InstructionsMap[pid] = inst
+}
+
+// DeleteInstructions elimina las instrucciones de un proceso de forma segura
+func DeleteInstructions(pid uint) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	delete(InstructionsMap, pid)
+}
+
+// GetProcessFrames obtiene los frames de un proceso de forma segura
+func GetProcessFrames(pid uint) (*ProcessFrames, bool) {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	pf, ok := ProcessFramesTable[pid]
+	return pf, ok
+}
+
+// SetProcessFrames actualiza los frames de un proceso de forma segura
+func SetProcessFrames(pid uint, pf *ProcessFrames) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	ProcessFramesTable[pid] = pf
+}
+
+// DeleteProcessFrames elimina los frames de un proceso de forma segura
+func DeleteProcessFrames(pid uint) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	delete(ProcessFramesTable, pid)
+}
+
+// GetProcessSwapEntry obtiene la entrada de swap de un proceso de forma segura
+func GetProcessSwapEntry(pid uint) (SwapEntry, bool) {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	se, ok := ProcessSwapTable[pid]
+	return se, ok
+}
+
+// SetProcessSwapEntry actualiza la entrada de swap de un proceso de forma segura
+func SetProcessSwapEntry(pid uint, se SwapEntry) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	ProcessSwapTable[pid] = se
+}
+
+// DeleteProcessSwapEntry elimina la entrada de swap de un proceso de forma segura
+func DeleteProcessSwapEntry(pid uint) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	delete(ProcessSwapTable, pid)
+}
+
+// GetFreeFrames obtiene una copia del slice de frames libres de forma segura
+func GetFreeFrames() []bool {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	return append([]bool(nil), FreeFrames...)
+}
+
+// SetFreeFrame actualiza el estado de un frame de forma segura
+func SetFreeFrame(idx int, free bool) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	FreeFrames[idx] = free
+}
+
+// GetFrameTable obtiene una copia del slice de frames de memoria de forma segura
+func GetFrameTable() []MemoryFrame {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	return append([]MemoryFrame(nil), FrameTable...)
+}
+
+// SetFrameTable actualiza el slice de frames de memoria de forma segura
+func SetFrameTable(frames []MemoryFrame) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	FrameTable = frames
+}
+
+// GetUserMemory obtiene una copia del slice de memoria de usuario de forma segura
+func GetUserMemory() []byte {
+	memoryMutex.RLock()
+	defer memoryMutex.RUnlock()
+	return append([]byte(nil), UserMemory...)
+}
+
+// SetUserMemory actualiza el slice de memoria de usuario de forma segura
+func SetUserMemory(mem []byte) {
+	memoryMutex.Lock()
+	defer memoryMutex.Unlock()
+	UserMemory = mem
 }

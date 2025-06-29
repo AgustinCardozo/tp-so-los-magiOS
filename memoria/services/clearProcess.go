@@ -9,22 +9,18 @@ import (
 
 // ClearMemoryOfProcess libera todos los recursos de memoria de un proceso específico
 func ClearMemoryProcess(pid uint) error {
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
-	// Verificar que el proceso existe
-	process, exists := models.ProcessTable[pid]
+	// Uso getters/setters protegidos para todas las estructuras críticas
+	process, exists := models.GetProcess(pid)
 	if !exists {
 		err := fmt.Errorf("proceso PID %d no existe", pid)
 		slog.Error(err.Error())
 		return err
 	}
 
-	// Obtener métricas antes de eliminar el proceso
-	metrics := models.ProcessMetrics[pid]
+	metrics, _ := models.GetProcessMetrics(pid)
 
 	// Verificar si el proceso está en swap y deswapearlo primero
-	if _, inSwap := models.ProcessSwapTable[pid]; inSwap {
+	if _, inSwap := models.GetProcessSwapEntry(pid); inSwap {
 		slog.Debug("Proceso encontrado en swap, deswapeando antes de eliminar", "pid", pid)
 		err := RemoveProcessInSwap(pid)
 		if err != nil {
@@ -35,22 +31,22 @@ func ClearMemoryProcess(pid uint) error {
 
 	// Liberar todos los frames asignados al proceso
 	framesLiberados := 0
-	pageTableRoot, exists := models.PageTables[pid]
+	table, exists := models.GetPageTable(pid)
 	if exists {
-		framesLiberados = releaseProcessFrames(pageTableRoot, pid)
+		framesLiberados = releaseProcessFrames(table, pid)
 	}
 
 	// Eliminar la tabla de páginas del proceso
-	delete(models.PageTables, pid)
+	models.DeletePageTable(pid)
 
 	// Eliminar las instrucciones del proceso
-	delete(models.InstructionsMap, pid)
+	models.DeleteInstructions(pid)
 
 	// Eliminar el proceso de la tabla de procesos
-	delete(models.ProcessTable, pid)
+	models.DeleteProcess(pid)
 
 	// Eliminar las métricas del proceso
-	delete(models.ProcessMetrics, pid)
+	models.DeleteProcessMetrics(pid)
 
 	// Generar log obligatorio con las métricas
 	slog.Info(fmt.Sprintf("## PID: %d - Proceso Destruido - Métricas - Acc.T.Pag: %d; Inst.Sol.: %d; SWAP: %d; Mem.Prin.: %d; Lec.Mem.: %d; Esc.Mem.: %d",
@@ -75,8 +71,9 @@ func releaseProcessFrames(pageTableLevel *models.PageTableLevel, pid uint) int {
 	// Si es una hoja (último nivel), liberar el frame
 	if pageTableLevel.IsLeaf && pageTableLevel.Entry != nil {
 		frame := pageTableLevel.Entry.Frame
-		if frame >= 0 && frame < len(models.FreeFrames) {
-			models.FreeFrames[frame] = true
+		freeFrames := models.GetFreeFrames()
+		if frame >= 0 && frame < len(freeFrames) {
+			models.SetFreeFrame(frame, true)
 			framesLiberados++
 			slog.Debug("Frame liberado", "pid", pid, "frame", frame)
 		}

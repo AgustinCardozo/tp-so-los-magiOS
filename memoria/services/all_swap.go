@@ -24,9 +24,9 @@ func PutProcessInSwap(pid uint) error {
 	}
 	defer file.Close()
 
-	// Obtener la lista de índices de frame para este PID
-	processFrames, exists := models.ProcessFramesTable[pid]
-	if !exists || processFrames == nil { // *** CAMBIO: verificar que no sea nil ***
+	// Obtener la lista de índices de frame para este PID (uso getter protegido)
+	processFrames, exists := models.GetProcessFrames(pid)
+	if !exists || processFrames == nil {
 		slog.Error(fmt.Sprintf("No está en tabla de frames el PID %d", pid))
 		return fmt.Errorf("proceso PID %d no encontrado en tabla de frames", pid)
 	}
@@ -47,17 +47,19 @@ func PutProcessInSwap(pid uint) error {
 	frameSize := int64(models.MemoryConfig.PageSize)
 
 	// Por cada frame asignado al proceso, ponemos su contenido en SWAP y lo liberamos
-	for _, frameIndex := range processFrames.Frames { // *** CAMBIO: acceder con .Frames ***
-		frame := models.FrameTable[frameIndex]
+	frameTable := models.GetFrameTable() // Uso getter protegido
+	userMemory := models.GetUserMemory() // Uso getter protegido
+	for _, frameIndex := range processFrames.Frames {
+		frame := frameTable[frameIndex]
 		start := int64(frame.StartAddr)
 		end := start + frameSize
 
-		if end > int64(len(models.UserMemory)) {
+		if end > int64(len(userMemory)) {
 			slog.Error(fmt.Sprintf("los límites del frame %d exceden UserMemory", frameIndex))
 			return fmt.Errorf("límites del frame %d exceden UserMemory", frameIndex)
 		}
 
-		data := models.UserMemory[start:end]
+		data := userMemory[start:end]
 		n, err := file.Write(data)
 		if err != nil {
 			slog.Error(fmt.Sprintf("error escribiendo frame %d en swapfile: %v", frameIndex, err))
@@ -65,20 +67,21 @@ func PutProcessInSwap(pid uint) error {
 		}
 		totalSize += int64(n)
 
-		// Marcar el frame como libre
-		models.FrameTable[frameIndex].IsFree = true
+		// Marcar el frame como libre (setter protegido)
+		frameTable[frameIndex].IsFree = true
 	}
+	models.SetFrameTable(frameTable) // Actualizo tabla de frames protegida
 
-	// Registrar en la tabla de SWAP dónde quedaron los datos de este proceso
-	models.ProcessSwapTable[pid] = models.SwapEntry{
+	// Registrar en la tabla de SWAP dónde quedaron los datos de este proceso (setter protegido)
+	models.SetProcessSwapEntry(pid, models.SwapEntry{
 		Offset: offset,
 		Size:   totalSize,
-	}
+	})
 	//Incremento la métrica de swap realizado
 	IncrementMetric(pid, "swap_out")
 
-	// Eliminar la entrada de ProcessFramesTable, ya que no ocupa frames en memoria
-	delete(models.ProcessFramesTable, pid)
+	// Eliminar la entrada de ProcessFramesTable, ya que no ocupa frames en memoria (setter protegido)
+	models.DeleteProcessFrames(pid)
 
 	slog.Info(fmt.Sprintf("Proceso PID %d movido a swap. Offset: %d, Tamaño: %d", pid, offset, totalSize))
 	slog.Info(fmt.Sprintf("Frames liberados para PID %d", pid))
@@ -92,8 +95,8 @@ func RemoveProcessInSwap(pid uint) error {
 	// Delay de swap
 	time.Sleep(time.Duration(models.MemoryConfig.SwapDelay) * time.Millisecond)
 
-	// Buscar la entrada del proceso en la tabla de swap
-	swapEntry, exists := models.ProcessSwapTable[pid]
+	// Buscar la entrada del proceso en la tabla de swap (getter protegido)
+	swapEntry, exists := models.GetProcessSwapEntry(pid)
 	if !exists {
 		err := fmt.Errorf("el proceso con PID %d no se encuentra en SWAP", pid)
 		slog.Error(err.Error())
@@ -108,9 +111,10 @@ func RemoveProcessInSwap(pid uint) error {
 	frameSize := int64(models.MemoryConfig.PageSize)
 	framesNeeded := int(swapEntry.Size / frameSize)
 
-	// Verificar que haya suficientes frames libres en memoria
+	// Verificar que haya suficientes frames libres en memoria (getter protegido)
+	frameTable := models.GetFrameTable()
 	freeFrames := []int{}
-	for idx, frame := range models.FrameTable {
+	for idx, frame := range frameTable {
 		if frame.IsFree {
 			freeFrames = append(freeFrames, idx)
 			if len(freeFrames) == framesNeeded {
@@ -145,24 +149,27 @@ func RemoveProcessInSwap(pid uint) error {
 		return err
 	}
 
-	// Escribir el contenido del proceso en UserMemory utilizando los frames libres encontrados
+	// Escribir el contenido del proceso en UserMemory utilizando los frames libres encontrados (getter/setter protegido)
+	userMemory := models.GetUserMemory()
 	for i, frameIdx := range freeFrames {
-		start := frameIdx * models.MemoryConfig.PageSize
+		start := frameTable[frameIdx].StartAddr
 		end := start + models.MemoryConfig.PageSize
-		copy(models.UserMemory[start:end], processData[i*models.MemoryConfig.PageSize:(i+1)*models.MemoryConfig.PageSize])
+		copy(userMemory[start:end], processData[i*models.MemoryConfig.PageSize:(i+1)*models.MemoryConfig.PageSize])
 
 		// Marcar el frame como ocupado
-		models.FrameTable[frameIdx].IsFree = false
+		frameTable[frameIdx].IsFree = false
 	}
+	models.SetUserMemory(userMemory)
+	models.SetFrameTable(frameTable)
 
-	// Guardar los frames asignados al proceso
-	models.ProcessFramesTable[pid] = &models.ProcessFrames{ // *** CAMBIO: crear puntero ***
+	// Guardar los frames asignados al proceso (setter protegido)
+	models.SetProcessFrames(pid, &models.ProcessFrames{
 		PID:    pid,
 		Frames: freeFrames,
-	}
+	})
 
-	// Eliminar el proceso de la tabla de procesos en swap
-	delete(models.ProcessSwapTable, pid)
+	// Eliminar el proceso de la tabla de procesos en swap (setter protegido)
+	models.DeleteProcessSwapEntry(pid)
 
 	slog.Info(fmt.Sprintf("Proceso PID %d removido de swap y cargado en UserMemory", pid))
 	slog.Info(fmt.Sprintf("Frames asignados al proceso PID %d: %v", pid, freeFrames))
@@ -173,8 +180,9 @@ func RemoveProcessInSwap(pid uint) error {
 }
 
 func contarFramesLibres() int {
+	frameTable := models.GetFrameTable() // Uso getter protegido
 	count := 0
-	for _, f := range models.FrameTable {
+	for _, f := range frameTable {
 		if f.IsFree {
 			count++
 		}
