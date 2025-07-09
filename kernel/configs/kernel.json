@@ -4,9 +4,9 @@
     "ip_kernel": "127.0.0.1",
     "port_kernel": 8001,
     "scheduler_algorithm": "FIFO",
-    "new_algorithm": "PMCP",
-    "alpha": 0.5,
+    "new_algorithm": "FIFO",
+    "alpha": 1,
     "initial_estimate": 10000,
-    "suspension_time": 4500,
+    "suspension_time": 3000,
     "log_level": "DEBUG"
 }
