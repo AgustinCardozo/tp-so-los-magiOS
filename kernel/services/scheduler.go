@@ -48,9 +48,9 @@ func longTermScheduler() {
 			if models.QueueNew.Size() == 1 {
 				pcb, _ := models.QueueNew.Get(0)
 				process := pcb
-				admitProcess(process, models.QueueNew)
+				err := admitProcess(process, models.QueueNew)
 				// Si no pudo ser admitido por falta de memoria, salgo del ciclo interno
-				if models.QueueNew.Size() == 1 {
+				if err != nil && err.Error() == "memoria insuficiente" {
 					break
 				}
 				continue
@@ -59,9 +59,9 @@ func longTermScheduler() {
 			// 4. Planificación normal (algoritmo configurado)
 			if models.QueueNew.Size() > 1 {
 				prevSize := models.QueueNew.Size()
-				runScheduler()
+				admitted := runScheduler()
 				// Si no se admitió ningún proceso, salgo del ciclo interno
-				if models.QueueNew.Size() == prevSize {
+				if !admitted && models.QueueNew.Size() == prevSize {
 					break
 				}
 				continue
@@ -71,7 +71,7 @@ func longTermScheduler() {
 	}
 }
 
-func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
+func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) error {
 	// Verificar si el proceso es demasiado grande para la memoria disponible
 	if process.Size > 256 { // Si el proceso es más grande que toda la memoria
 		slog.Error("Proceso demasiado grande para la memoria disponible, finalizando", "PID", process.PID, "Size", process.Size)
@@ -82,7 +82,7 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 		TransitionState(process, models.EstadoExit)
 		models.QueueExit.Add(process)
 		slog.Info(fmt.Sprintf("## PID: %d - Proceso demasiado grande, se manda a finalizar.", process.PID))
-		return
+		return nil
 	}
 
 	err := requestMemorySpace(process.PID, process.Size, process.PseudocodePath)
@@ -98,10 +98,11 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 			TransitionState(process, models.EstadoExit)
 			models.QueueExit.Add(process)
 			slog.Info(fmt.Sprintf("## PID: %d - Proceso demasiado grande, se manda a finalizar.", process.PID))
+			return nil
 		} else {
 			slog.Debug("Proceso se queda en NEW esperando memoria disponible", "PID", process.PID)
+			return fmt.Errorf("memoria insuficiente")
 		}
-		return
 	}
 	index := findProcessIndexByPID(fromQueue, process.PID)
 	if index != -1 {
@@ -115,6 +116,7 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	case models.NotifyReady <- 1:
 	default:
 	}
+	return nil
 }
 
 func findProcessIndexByPID(queue *list.ArrayList[*models.PCB], pid uint) int {
@@ -127,31 +129,32 @@ func findProcessIndexByPID(queue *list.ArrayList[*models.PCB], pid uint) int {
 	return -1 // no encontrado
 }
 
-func runScheduler() {
+func runScheduler() bool {
 	switch models.KernelConfig.NewAlgorithm {
 	case "FIFO":
-		scheduleFIFO()
+		return scheduleFIFO()
 	case "PMCP":
-		scheduleShortestFirst()
+		return scheduleShortestFirst()
 	default:
 		slog.Warn("Algoritmo no reconocido, utilizando FIFO por defecto")
-		scheduleFIFO()
+		return scheduleFIFO()
 	}
 }
 
-func scheduleFIFO() {
+func scheduleFIFO() bool {
 	if models.QueueNew.Size() == 0 {
-		return
+		return false
 	}
 
 	pcb, _ := models.QueueNew.Get(0)
 	process := pcb
-	admitProcess(process, models.QueueNew)
+	err := admitProcess(process, models.QueueNew)
+	return err == nil
 }
 
-func scheduleShortestFirst() {
+func scheduleShortestFirst() bool {
 	if models.QueueNew.Size() == 0 {
-		return
+		return false
 	}
 
 	indexMin := 0
@@ -167,5 +170,6 @@ func scheduleShortestFirst() {
 
 	process, _ := models.QueueNew.Get(indexMin)
 	processPtr := process
-	admitProcess(processPtr, models.QueueNew)
+	err := admitProcess(processPtr, models.QueueNew)
+	return err == nil
 }
