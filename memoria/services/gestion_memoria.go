@@ -30,8 +30,11 @@ func ReserveMemory(pid uint, size int, path string) error {
 		}
 	}
 	memoryLock.Unlock()
+
+	slog.Debug("Verificación de frames libres", "PID", pid, "framesLibres", freeFramesCount, "framesNecesarios", pageCount, "tamañoProceso", size)
+
 	if freeFramesCount < pageCount {
-		err := fmt.Errorf("no hay suficientes frames libres para el proceso PID %d", pid)
+		err := fmt.Errorf("no hay suficientes frames libres para el proceso PID %d (necesita %d, disponibles %d)", pid, pageCount, freeFramesCount)
 		slog.Error(err.Error())
 		return err
 	}
@@ -52,14 +55,17 @@ func ReserveMemory(pid uint, size int, path string) error {
 
 	// Asignar frames a la cantidad de páginas necesarias
 	assignedFrames := make([]int, 0, pageCount)
+	slog.Debug("Iniciando asignación de frames", "PID", pid, "framesNecesarios", pageCount)
+
 	for i := 0; i < pageCount; i++ {
 		frame := AllocateFrame()
 		if frame == -1 {
-			slog.Error("Error asignando frame", "pid", pid)
+			slog.Error("Error asignando frame", "pid", pid, "frameActual", i, "framesAsignados", len(assignedFrames))
 			releaseFrames(pid, assignedFrames)
 			return fmt.Errorf("falló la asignación de frames para PID %d", pid)
 		}
 		assignedFrames = append(assignedFrames, frame) // si fue asignado bien se guarda en la lista assignedFrames
+		slog.Debug("Frame asignado exitosamente", "PID", pid, "frame", frame, "pagina", i, "totalAsignados", len(assignedFrames))
 
 		err = MapPageToFrame(pid, i, frame)
 		if err != nil {
@@ -292,7 +298,7 @@ func AllocateFrame() int {
 	for i, free := range models.FreeFrames {
 		if free {
 			models.FreeFrames[i] = false
-			//slog.Debug("Frame asignado", slog.Int("frame", i))
+			slog.Debug("Frame asignado", "frame", i)
 			return i
 		}
 	}

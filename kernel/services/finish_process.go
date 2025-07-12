@@ -31,6 +31,7 @@ func FinishProcess() {
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(bodyRequest))
 	if err != nil {
 		slog.Error("Error enviando el PCB a ip:%s puerto:%d", models.KernelConfig.IpMemory, models.KernelConfig.PortMemory)
+		return
 	}
 	defer resp.Body.Close()
 
@@ -38,6 +39,10 @@ func FinishProcess() {
 	if resp.StatusCode == http.StatusOK {
 		slog.Info(fmt.Sprintf("## (<%d>) - Finaliza el proceso", pcb.PID))
 		slog.Debug("Memoria respondió OK al liberar PCB")
+	} else if resp.StatusCode == http.StatusInternalServerError {
+		// Si el proceso no existe en memoria (error 500), es normal para procesos que no se pudieron crear
+		slog.Debug("Proceso no existía en memoria, finalización normal", "PID", pcb.PID)
+		slog.Info(fmt.Sprintf("## (<%d>) - Finaliza el proceso", pcb.PID))
 	} else {
 		slog.Warn("Memoria respondió con error al liberar PCB", slog.Int("status", resp.StatusCode))
 	}

@@ -61,6 +61,7 @@ func InitMemory(configPath string, logPath string) {
 	for i := 0; i < totalFrames; i++ {
 		models.FreeFrames[i] = true // Todos libres al principio
 	}
+	slog.Info("Memoria inicializada", "tamañoTotal", models.MemoryConfig.MemorySize, "tamañoPagina", models.MemoryConfig.PageSize, "totalFrames", totalFrames)
 
 	CreateDirectory(models.MemoryConfig.DumpPath)
 	slog.Debug(fmt.Sprintf("Swap: %s", models.MemoryConfig.SwapFilePath))

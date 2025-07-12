@@ -34,9 +34,7 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 
 		// Validar si la cola de bloqueados está vacía
 		if models.QueueBlocked.Size() == 0 {
-			slog.Warn("Cola de bloqueados vacía, no se puede procesar PID", "pid", pid)
-			//http.Error(writer, "No hay procesos bloqueados", http.StatusConflict)
-			//return
+			slog.Debug("Cola de bloqueados vacía", "pid", pid)
 		}
 
 		// Buscar el proceso en la cola de bloqueados
@@ -45,8 +43,6 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 		})
 
 		if found {
-			//http.Error(writer, fmt.Sprintf("PID %d no está bloqueado", pid), http.StatusNotFound)
-			//return
 			models.QueueBlocked.Remove(index)
 			slog.Debug("Proceso eliminado de la cola de bloqueados", "pid", pid)
 			services.TransitionState(pcb, models.EstadoReady)
@@ -55,31 +51,33 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 			return
 		}
 
-		slog.Warn("Proceso no encontrado en la cola de bloqueados", "pid", pid)
+		slog.Debug("Proceso no encontrado en la cola de bloqueados", "pid", pid)
 
-		// Buscar el proceso en la cola de bloqueados
+		// Buscar el proceso en la cola de bloqueados suspendidos
 		pcb, index, found = models.QueueSuspBlocked.Find(func(pcb *models.PCB) bool {
 			return pcb.PID == uint(pid)
 		})
 
-		if !found {
-			slog.Warn("Proceso no encontrado en la cola de bloqueado-suspendido", "pid", pid)
-			http.Error(writer, fmt.Sprintf("PID %d no está bloqueado-suspendido", pid), http.StatusNotFound)
+		if found {
+			slog.Debug("Proceso encontrado en bloqueado-suspendido", "pcb", pcb)
+
+			// Eliminar de la cola de bloqueados
+			models.QueueSuspBlocked.Remove(index)
+			slog.Debug("Proceso eliminado de la cola de bloqueado-suspendido", "pid", pid)
+
+			// Cambiar estado y pasar a SUSPENDED_READY
+			services.TransitionState(pcb, models.EstadoSuspendidoReady)
+			models.QueueSuspReady.Add(pcb)
+			slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
+
+			services.NotifyToMediumScheduler()
+			writer.WriteHeader(http.StatusOK)
 			return
 		}
 
-		slog.Debug("Proceso encontrado en bloqueado-suspendido", "pcb", pcb)
-
-		// Eliminar de la cola de bloqueados
-		models.QueueSuspBlocked.Remove(index)
-		slog.Debug("Proceso eliminado de la cola de bloqueado-suspendido", "pid", pid)
-
-		// Cambiar estado y pasar a SUSPENDED_READY
-		services.TransitionState(pcb, models.EstadoSuspendidoReady)
-		models.QueueSuspReady.Add(pcb)
-		slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
-
-		services.NotifyToMediumScheduler()
+		// Si no se encuentra en ninguna cola, puede estar en swap o ya haber terminado
+		// Esto es normal y no debe ser un error
+		slog.Debug("Proceso no encontrado en colas (posiblemente en swap o ya terminado)", "pid", pid)
 		writer.WriteHeader(http.StatusOK)
 	}
 }
