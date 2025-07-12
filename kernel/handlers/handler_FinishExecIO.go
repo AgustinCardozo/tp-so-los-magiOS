@@ -78,8 +78,10 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 		services.TransitionState(pcb, models.EstadoSuspendidoReady)
 		models.QueueSuspReady.Add(pcb)
 		slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
+		slog.Debug("Tamaño de la cola SUSPEND_READY después de agregar", "size", models.QueueSuspReady.Size())
 
 		services.NotifyToMediumScheduler()
+		slog.Debug("Notificación enviada al planificador de mediano plazo", "pid", pid)
 		writer.WriteHeader(http.StatusOK)
 	}
 }

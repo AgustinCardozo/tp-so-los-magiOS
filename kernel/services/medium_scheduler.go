@@ -16,17 +16,22 @@ import (
 func NotifyToMediumScheduler() {
 	select {
 	case models.NotifyMediumScheduler <- 1:
+		slog.Debug("Notificación enviada al canal NotifyMediumScheduler")
 	default:
+		slog.Debug("Canal NotifyMediumScheduler lleno, notificación descartada")
 	}
 }
 
 func MediumTermScheduler() {
+	slog.Debug("Planificador de mediano plazo iniciado y ejecutándose...")
 	for {
 		//Si ambas colas están vacías, vuelve a mirar en otro momento
+		slog.Debug("Planificador de mediano plazo esperando notificación...")
 		<-models.NotifyMediumScheduler
 		slog.Debug("Planificador de mediano plazo iniciado.")
 
 		if models.QueueSuspReady.Size() == 0 && models.QueueSuspBlocked.Size() == 0 {
+			slog.Debug("Ambas colas vacías, continuando...")
 			continue
 		}
 
@@ -34,6 +39,8 @@ func MediumTermScheduler() {
 		if models.QueueSuspBlocked.Size() != 0 {
 			movePrincipalMemoryToSwap()
 		}
+
+		slog.Debug("Estado de las colas", "SuspReady", models.QueueSuspReady.Size(), "SuspBlocked", models.QueueSuspBlocked.Size())
 
 		if models.QueueSuspReady.Size() != 0 {
 			switch models.KernelConfig.NewAlgorithm {

@@ -52,8 +52,11 @@ func main() {
 
 	slog.Debug(fmt.Sprintf("Port Kernel: %d", models.KernelConfig.PortKernel))
 
+	slog.Debug("Iniciando planificador de mediano plazo...")
 	go services.MediumTermScheduler()
+	slog.Debug("Iniciando planificador de corto plazo...")
 	go services.StartShortTermScheduler()
+	slog.Debug("Iniciando planificador de largo plazo...")
 	go services.StartScheduler()
 
 	// Iniciar el proceso
