@@ -81,8 +81,12 @@ func movePrincipalMemoryToSwap() {
 	//Memoria libera espacio, así que nos envía un OK
 	if resp.StatusCode == http.StatusOK {
 		slog.Debug("Memoria swapeó el proceso y liberó espacio para que entre otro a ready", "PID", pcb.PID)
+		// Solo remover de la cola si el swap fue exitoso
+		models.QueueSuspBlocked.Remove(0)
 	} else {
 		slog.Warn("Memoria respondió con error al swapear PCB", "PID", pcb.PID, "status", resp.StatusCode)
+		// Si el swap falló, el proceso se queda en SUSP.BLOCKED para reintentar más tarde
+		// No lo removemos de la cola
 	}
 
 	//Se intenta desencolar procesos en SuspReady en la rutina normal
@@ -148,6 +152,8 @@ func moveSwapToPrincipalMemory(pcb *models.PCB) {
 	bodyRequest, err := json.Marshal(request)
 	if err != nil {
 		slog.Error("Error al convertir el PCB a JSON", "PID", pcb.PID, "error", err)
+		// Si falla la serialización, devolver el proceso a la cola
+		models.QueueSuspReady.Add(pcb)
 		return
 	}
 
@@ -156,6 +162,8 @@ func moveSwapToPrincipalMemory(pcb *models.PCB) {
 	resp, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/swapIn", bodyRequest)
 	if err != nil {
 		slog.Error("Error enviando el PCB a memoria para swap in", "PID", pcb.PID, "error", err)
+		// Si falla la comunicación, devolver el proceso a la cola
+		models.QueueSuspReady.Add(pcb)
 		return
 	}
 	defer resp.Body.Close()
@@ -168,8 +176,16 @@ func moveSwapToPrincipalMemory(pcb *models.PCB) {
 		AddProcessToReady(pcb)
 	} else {
 		slog.Warn("Memoria respondió con error al des-swapear PCB", "PID", pcb.PID, "status", resp.StatusCode)
-		TransitionState(pcb, models.EstadoExit)
-		models.QueueExit.Add(pcb)
-		slog.Error(fmt.Sprintf("## PID: %d - No encontrado en swap, se manda a finalizar.", pcb.PID))
+		// Si el swap-in falló, devolver el proceso a SUSP.READY para reintentar más tarde
+		// Solo si es un error de "no encontrado en swap" lo mandamos a EXIT
+		if resp.StatusCode == http.StatusNotFound {
+			TransitionState(pcb, models.EstadoExit)
+			models.QueueExit.Add(pcb)
+			slog.Error(fmt.Sprintf("## PID: %d - No encontrado en swap, se manda a finalizar.", pcb.PID))
+		} else {
+			// Para otros errores (memoria insuficiente, etc.), devolver a SUSP.READY
+			models.QueueSuspReady.Add(pcb)
+			slog.Warn(fmt.Sprintf("## PID: %d - Error en swap-in, devuelto a SUSP.READY para reintentar", pcb.PID))
+		}
 	}
 }

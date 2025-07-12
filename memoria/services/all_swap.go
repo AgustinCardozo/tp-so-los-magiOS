@@ -12,10 +12,15 @@ import (
 )
 
 var ProcessTableLock sync.RWMutex
+var SwapLock sync.Mutex // Lock para operaciones de swap
 
 func PutProcessInSwap(pid uint) error {
 	// Delay de swap
 	time.Sleep(time.Duration(models.MemoryConfig.SwapDelay) * time.Millisecond)
+
+	// Lock para proteger las estructuras compartidas durante el swap
+	SwapLock.Lock()
+	defer SwapLock.Unlock()
 
 	// Obtener la lista de índices de frame para este PID
 	processFrames, exists := models.ProcessFramesTable[pid]
@@ -112,6 +117,10 @@ func PutProcessInSwap(pid uint) error {
 func RemoveProcessInSwap(pid uint) error {
 	// Delay de swap
 	time.Sleep(time.Duration(models.MemoryConfig.SwapDelay) * time.Millisecond)
+
+	// Lock para proteger las estructuras compartidas durante el swap
+	SwapLock.Lock()
+	defer SwapLock.Unlock()
 
 	// Buscar la entrada del proceso en la tabla de swap
 	swapEntry, exists := models.ProcessSwapTable[pid]
@@ -222,10 +231,15 @@ func contarFramesLibres() int {
 }
 
 func obtenerTamanioSwap() int64 {
-	info, err := os.Stat(models.MemoryConfig.SwapFilePath)
+	file, err := os.Open(models.MemoryConfig.SwapFilePath)
 	if err != nil {
-		slog.Warn("No se pudo obtener tamaño del archivo de swap", "error", err)
-		return -1
+		return 0
 	}
-	return info.Size()
+	defer file.Close()
+
+	stat, err := file.Stat()
+	if err != nil {
+		return 0
+	}
+	return stat.Size()
 }

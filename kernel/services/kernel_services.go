@@ -2,7 +2,6 @@ package services
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -32,14 +31,18 @@ func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
 		device.Name, device.Ip, device.Port, pid, timeSleep))
 
 	response, err := client.DoRequest(device.Port, device.Ip, "POST", "io", body)
-	var deviceResponse ioModel.DeviceResponse
+	if err != nil {
+		slog.Error("Error comunicándose con dispositivo IO", "device", device.Name, "error", err)
+		return fmt.Errorf("error comunicándose con dispositivo %s: %v", device.Name, err)
+	}
+	defer response.Body.Close()
 
 	if response.StatusCode != 200 {
-		slog.Error(fmt.Sprintf("status code: %d", response.StatusCode))
-		panic(response.Status)
-		return errors.New("respuesta inválida")
+		slog.Error("Dispositivo IO respondió con error", "device", device.Name, "status", response.StatusCode)
+		return fmt.Errorf("dispositivo %s respondió con status %d", device.Name, response.StatusCode)
 	}
 
+	var deviceResponse ioModel.DeviceResponse
 	responseBody, _ := io.ReadAll(response.Body)
 	slog.Debug(fmt.Sprintf("Response: %s", string(responseBody)))
 

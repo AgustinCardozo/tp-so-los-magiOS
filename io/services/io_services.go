@@ -17,16 +17,16 @@ func ConnectToKernel(ioName string, ioConfig *models.Config) {
 	body, err := json.Marshal(request)
 
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		panic(err)
+		slog.Error("Error serializando request de conexión al kernel", "error", err)
+		panic(err) // Este panic es aceptable porque es durante la inicialización
 	}
 
 	//Envia la request de conexion a Kernel
 	_, err = client.DoRequest(ioConfig.PortKernel, ioConfig.IpKernel, "POST", "kernel/dispositivos", body)
 
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		panic(err)
+		slog.Error("Error conectándose al kernel", "error", err)
+		panic(err) // Este panic es aceptable porque es durante la inicialización
 	}
 
 	slog.Debug("Dispositivo registrado exitosamente con el Kernel", "nombre", ioName)
@@ -42,8 +42,8 @@ func notifyKernel(pid uint, message string, ioConfig *models.Config) {
 	body, err := json.Marshal(request)
 
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		panic(err)
+		slog.Error("Error serializando notificación al kernel", "error", err)
+		return // No hacer panic, solo loguear el error
 	}
 
 	slog.Debug("Se envía notificación de finalización de dispositivo.")
@@ -51,8 +51,9 @@ func notifyKernel(pid uint, message string, ioConfig *models.Config) {
 	_, err = client.DoRequest(ioConfig.PortKernel, ioConfig.IpKernel, "POST", "kernel/informar-io-finalizada", body)
 
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		panic(err)
+		slog.Error("Error enviando notificación al kernel", "error", err)
+		// No hacer panic, solo loguear el error
+		// El kernel puede manejar la ausencia de notificación
 	}
 }
 
@@ -72,15 +73,14 @@ func NotifyDisconnection() {
 	body, err := json.Marshal(request)
 
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		panic(err)
+		slog.Error("Error serializando notificación de desconexión", "error", err)
+		return // No hacer panic
 	}
 
 	_, err = client.DoRequest(models.IoConfig.PortKernel, models.IoConfig.IpKernel, "POST", "kernel/dispositivo-finalizado", body)
 
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		panic(err)
+		slog.Error("Error enviando notificación de desconexión al kernel", "error", err)
+		// No hacer panic, solo loguear el error
 	}
-
 }

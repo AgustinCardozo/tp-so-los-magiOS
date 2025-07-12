@@ -9,9 +9,7 @@ import (
 
 // ClearMemoryOfProcess libera todos los recursos de memoria de un proceso específico
 func ClearMemoryProcess(pid uint) error {
-	ProcessTableLock.Lock()
-	defer ProcessTableLock.Unlock()
-
+	// Usar un solo lock para toda la operación para evitar deadlocks
 	memoryLock.Lock()
 	defer memoryLock.Unlock()
 
@@ -29,11 +27,10 @@ func ClearMemoryProcess(pid uint) error {
 	// Verificar si el proceso está en swap y deswapearlo primero
 	if _, inSwap := models.ProcessSwapTable[pid]; inSwap {
 		slog.Debug("Proceso encontrado en swap, deswapeando antes de eliminar", "pid", pid)
-		err := RemoveProcessInSwap(pid)
-		if err != nil {
-			slog.Error("Error al deswapear proceso", "pid", pid, "error", err)
-			return fmt.Errorf("error al deswapear proceso PID %d: %v", pid, err)
-		}
+		// Como ya tenemos el lock, no necesitamos llamar a RemoveProcessInSwap
+		// que tiene su propio lock. En su lugar, hacemos la limpieza directamente
+		delete(models.ProcessSwapTable, pid)
+		slog.Debug("Proceso removido de swap", "pid", pid)
 	}
 
 	// Liberar todos los frames asignados al proceso
@@ -54,6 +51,9 @@ func ClearMemoryProcess(pid uint) error {
 
 	// Eliminar las métricas del proceso
 	delete(models.ProcessMetrics, pid)
+
+	// Eliminar de la tabla de frames
+	delete(models.ProcessFramesTable, pid)
 
 	// Generar log obligatorio con las métricas
 	slog.Info(fmt.Sprintf("## PID: %d - Proceso Destruido - Métricas - Acc.T.Pag: %d; Inst.Sol.: %d; SWAP: %d; Mem.Prin.: %d; Lec.Mem.: %d; Esc.Mem.: %d",

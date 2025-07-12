@@ -167,8 +167,10 @@ func createPageTableLevel(currentLevel, maxLevels int) *models.PageTableLevel {
 }
 
 func NewProcess(pid uint, size int, pageCount int, assignedFrames []int) {
+	// Usar un solo lock para toda la operación para evitar deadlocks
 	memoryLock.Lock()
 	defer memoryLock.Unlock()
+
 	pages := make([]models.PageEntry, pageCount)
 	for i := 0; i < pageCount; i++ {
 		pages[i] = models.PageEntry{
@@ -178,14 +180,14 @@ func NewProcess(pid uint, size int, pageCount int, assignedFrames []int) {
 			Modified: false,
 		}
 	}
-	ProcessTableLock.Lock()
+
 	models.ProcessTable[pid] = &models.Process{
 		Pid:     pid,
 		Size:    size,
 		Pages:   pages,
 		Metrics: &models.Metrics{},
 	}
-	ProcessTableLock.Unlock()
+
 	models.ProcessMetrics[pid] = &models.Metrics{}
 	models.ProcessFramesTable[pid] = &models.ProcessFrames{
 		PID:    pid,

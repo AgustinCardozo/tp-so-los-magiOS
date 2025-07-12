@@ -2,11 +2,12 @@ package services
 
 import (
 	"fmt"
+	"log/slog"
+	"strconv"
+
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"log/slog"
-	"strconv"
 )
 
 func ExecuteIO(result models.PCBExecuteRequest) {
@@ -18,9 +19,6 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 	if !exists || deviceRequested.Name == "" {
 		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
 		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "exit",
-		//})
 		return
 	}
 
@@ -39,9 +37,6 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 		slog.Debug("El dispositivo se encuentra ocupado...")
 		helpers.AddPidForDevice(deviceRequested.Name, int(result.SyscallRequest.Pid))
 		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("El dispositivo %s no se encuentra disponible", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "block",
-		//})
 		return
 	}
 
@@ -54,18 +49,27 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 	}
 
 	device := ioModel.Device{Ip: deviceRequestedAux.Ip, Port: deviceRequestedAux.Port, Name: result.SyscallRequest.Values[0]}
-	sleepTime, _ := strconv.Atoi(result.SyscallRequest.Values[1])
-	err = SleepDevice(result.SyscallRequest.Pid, sleepTime, device)
-
+	sleepTime, err := strconv.Atoi(result.SyscallRequest.Values[1])
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
+		slog.Error("Error parseando tiempo de suspensión", "error", err)
+		// Marcar dispositivo como libre nuevamente
+		deviceRequestedAux.IsFree = true
+		models.ConnectedDeviceList.Set(index+indexAux, deviceRequestedAux)
+		EndProcess(result.SyscallRequest.Pid, "Tiempo de suspensión inválido")
+		return
+	}
+
+	err = SleepDevice(result.SyscallRequest.Pid, sleepTime, device)
+	if err != nil {
+		slog.Error(fmt.Sprintf("Error en SleepDevice: %v", err))
+		// Marcar dispositivo como libre nuevamente
+		deviceRequestedAux.IsFree = true
+		models.ConnectedDeviceList.Set(index+indexAux, deviceRequestedAux)
+		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("Error comunicándose con dispositivo: %v", err))
 		return
 	}
 
 	//Acá se bloquea el proceso
-	//server.SendJsonResponse(writer, map[string]interface{}{
-	//	"action": "block",
-	//})
 }
 
 func ExecuteDUMP(result models.PCBExecuteRequest) {

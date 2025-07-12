@@ -23,7 +23,12 @@ func EndProcessHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	services.ClearMemoryProcess(req)
+	err := services.ClearMemoryProcess(req)
+	if err != nil {
+		slog.Error("Error al finalizar proceso", "pid", req, "error", err)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 
 	w.WriteHeader(http.StatusOK)
 }
