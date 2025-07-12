@@ -71,6 +71,7 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 			slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
 
 			services.NotifyToMediumScheduler()
+			services.StartLongTermScheduler()
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
