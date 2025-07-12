@@ -49,12 +49,21 @@ func longTermScheduler() {
 				pcb, _ := models.QueueNew.Get(0)
 				process := pcb
 				admitProcess(process, models.QueueNew)
+				// Si no pudo ser admitido por falta de memoria, salgo del ciclo interno
+				if models.QueueNew.Size() == 1 {
+					break
+				}
 				continue
 			}
 
 			// 4. Planificación normal (algoritmo configurado)
 			if models.QueueNew.Size() > 1 {
+				prevSize := models.QueueNew.Size()
 				runScheduler()
+				// Si no se admitió ningún proceso, salgo del ciclo interno
+				if models.QueueNew.Size() == prevSize {
+					break
+				}
 				continue
 			}
 			break
