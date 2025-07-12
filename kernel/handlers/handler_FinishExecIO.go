@@ -79,6 +79,28 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 		// Si no se encuentra en ninguna cola, puede estar en swap o ya haber terminado
 		// Esto es normal y no debe ser un error
 		slog.Debug("Proceso no encontrado en colas (posiblemente en swap o ya terminado)", "pid", pid)
+
+		// Si el proceso no está en ninguna cola, puede estar en swap
+		// Crear una entrada en SUSP.READY para que el scheduler de mediano plazo pueda hacer swap-in
+		// Buscar el PCB en las colas de procesos suspendidos
+		pcb, index, found = models.QueueSuspBlocked.Find(func(pcb *models.PCB) bool {
+			return pcb.PID == uint(pid)
+		})
+
+		if found {
+			// El proceso está en SUSP.BLOCKED, moverlo a SUSP.READY
+			models.QueueSuspBlocked.Remove(index)
+			services.TransitionState(pcb, models.EstadoSuspendidoReady)
+			models.QueueSuspReady.Add(pcb)
+			slog.Debug("Proceso movido de SUSP.BLOCKED a SUSP.READY", "pid", pid)
+		} else {
+			// El proceso no está en ninguna cola, puede haber terminado o estar en un estado inconsistente
+			slog.Debug("Proceso no encontrado en ninguna cola, puede haber terminado", "pid", pid)
+		}
+
+		// Activamos el scheduler de mediano plazo para intentar hacer swap-in
+		services.NotifyToMediumScheduler()
+
 		writer.WriteHeader(http.StatusOK)
 	}
 }
