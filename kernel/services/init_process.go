@@ -73,9 +73,15 @@ func requestMemorySpace(pid uint, processSize int, pseudocodePath string) error 
 		return fmt.Errorf("Error al serializar MemoryRequest: %v", err)
 	}
 
-	_, err = client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/cargarpcb", body)
+	resp, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/cargarpcb", body)
 	if err != nil {
 		return fmt.Errorf("Error enviando request a Memoria: %v", err)
+	}
+	defer resp.Body.Close()
+
+	// Verificar el código de respuesta
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("Memoria respondió con error: %d", resp.StatusCode)
 	}
 
 	return nil

@@ -59,7 +59,12 @@ func ReserveMemoryHandler(w http.ResponseWriter, r *http.Request) {
 
 	err := services.ReserveMemory(request.PID, request.Size, request.Path)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Error al reservar memoria: %v", err), http.StatusInternalServerError)
+		// Determinar el código de error apropiado basado en el mensaje de error
+		if err.Error() == fmt.Sprintf("no hay suficientes frames libres para el proceso PID %d", request.PID) {
+			http.Error(w, fmt.Sprintf("Error al reservar memoria: %v", err), http.StatusInsufficientStorage)
+		} else {
+			http.Error(w, fmt.Sprintf("Error al reservar memoria: %v", err), http.StatusInternalServerError)
+		}
 		return
 	}
 

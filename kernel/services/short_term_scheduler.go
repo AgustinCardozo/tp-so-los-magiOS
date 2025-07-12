@@ -158,6 +158,32 @@ func ExecuteProcess(pcb *models.PCB, cpu cpuModels.CpuN) models.PCBExecuteReques
 	//Recibe PID y motivo de terminación de ejecución. (Verifica status HTTP)
 	if resp.StatusCode != http.StatusOK {
 		slog.Error("Respuesta inesperada de CPU", "status", resp.StatusCode)
+
+		// Si es un 404, puede ser que el proceso no esté en memoria
+		if resp.StatusCode == http.StatusNotFound {
+			slog.Warn("Proceso no encontrado en memoria, verificando si está en swap", "PID", pcb.PID)
+
+			// Verificar si el proceso está en SUSP.READY o SUSP.BLOCKED
+			if pcb.EstadoActual == models.EstadoReady {
+				// Si está en READY pero no está en memoria, debe estar en swap
+				// Lo movemos a SUSP.READY para que el planificador de mediano plazo lo maneje
+				slog.Info(fmt.Sprintf("## (%d) - Proceso en READY pero no en memoria, moviendo a SUSP.READY", pcb.PID))
+				TransitionState(pcb, models.EstadoSuspendidoReady)
+
+				// Remover de READY y agregar a SUSP.READY
+				index := findProcessIndexByPID(models.QueueReady, pcb.PID)
+				if index != -1 {
+					models.QueueReady.Remove(index)
+				}
+				models.QueueSuspReady.Add(pcb)
+
+				// Notificar al planificador de mediano plazo
+				NotifyToMediumScheduler()
+
+				return models.PCBExecuteRequest{StatusCodePCB: models.NeedReplan}
+			}
+		}
+
 		return models.PCBExecuteRequest{StatusCodePCB: models.NeedReplan}
 	}
 	//Decodificar respuesta JSON
