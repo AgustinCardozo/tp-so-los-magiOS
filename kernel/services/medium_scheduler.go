@@ -140,7 +140,7 @@ func moveSwapToPrincipalMemory(pcb *models.PCB) {
 		slog.Warn("Memoria insuficiente para proceso", "PID", pcb.PID, "error", err)
 		// Si el proceso es demasiado grande para la memoria disponible,
 		// lo movemos a EXIT para evitar loops infinitos
-		if pcb.Size >= 256 { // Si el proceso es del tamaño de toda la memoria
+		if pcb.Size > 256 { // Si el proceso es más grande que toda la memoria
 			slog.Error("Proceso demasiado grande para la memoria disponible, finalizando", "PID", pcb.PID, "Size", pcb.Size)
 			TransitionState(pcb, models.EstadoExit)
 			models.QueueExit.Add(pcb)

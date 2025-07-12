@@ -64,7 +64,7 @@ func longTermScheduler() {
 
 func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	// Verificar si el proceso es demasiado grande para la memoria disponible
-	if process.Size >= 256 { // Si el proceso es del tamaño de toda la memoria
+	if process.Size > 256 { // Si el proceso es más grande que toda la memoria
 		slog.Error("Proceso demasiado grande para la memoria disponible, finalizando", "PID", process.PID, "Size", process.Size)
 		index := findProcessIndexByPID(fromQueue, process.PID)
 		if index != -1 {
@@ -79,14 +79,19 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	err := requestMemorySpace(process.PID, process.Size, process.PseudocodePath)
 	if err != nil {
 		slog.Warn("Memoria insuficiente para proceso", "PID", process.PID, "error", err)
-		// Si no se puede reservar memoria, mover el proceso a EXIT
-		index := findProcessIndexByPID(fromQueue, process.PID)
-		if index != -1 {
-			fromQueue.Remove(index)
+		// Si no se puede reservar memoria, el proceso se queda en NEW para esperar
+		// Solo se manda a EXIT si es demasiado grande para la memoria total
+		if process.Size > 256 {
+			index := findProcessIndexByPID(fromQueue, process.PID)
+			if index != -1 {
+				fromQueue.Remove(index)
+			}
+			TransitionState(process, models.EstadoExit)
+			models.QueueExit.Add(process)
+			slog.Info(fmt.Sprintf("## PID: %d - Proceso demasiado grande, se manda a finalizar.", process.PID))
+		} else {
+			slog.Debug("Proceso se queda en NEW esperando memoria disponible", "PID", process.PID)
 		}
-		TransitionState(process, models.EstadoExit)
-		models.QueueExit.Add(process)
-		slog.Info(fmt.Sprintf("## PID: %d - No se pudo reservar memoria, se manda a finalizar.", process.PID))
 		return
 	}
 	index := findProcessIndexByPID(fromQueue, process.PID)
