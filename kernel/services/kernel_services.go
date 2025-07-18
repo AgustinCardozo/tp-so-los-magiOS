@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
@@ -141,13 +140,7 @@ func BlockedProcess(pid uint, reason string, device ioModel.Device, timeSleep in
 		return
 	}
 
-	if strings.Contains(reason, "no se encuentra disponible") {
-		pcb.PC--
-		err := models.QueueExec.Set(index, pcb)
-		if err != nil {
-			slog.Error(fmt.Sprintf("error al modificar el proceso %d", pcb.PID))
-		}
-	}
+	// Ya no se retrocede el PC aquí. El manejo de la IO pendiente lo hace el kernel manualmente.
 	// Guardar info de IO pendiente
 	pcb.IODeviceName = device.Name
 	pcb.IOSleepTime = timeSleep
