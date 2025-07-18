@@ -65,9 +65,13 @@ func longTermScheduler() {
 func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	err := requestMemorySpace(process.PID, process.Size, process.PseudocodePath)
 	if err != nil {
+		if process.EstadoActual == models.EstadoReady {
+			slog.Error("BUG: Proceso en READY aunque memoria falló. Esto no debería pasar.", "PID", process.PID)
+		}
 		slog.Warn("Memoria insuficiente para proceso, queda en NEW y se reintentará cuando haya espacio", "PID", process.PID)
 		return
 	}
+	// Solo si memoria responde OK, remover de NEW y pasar a READY
 	index := findProcessIndexByPID(fromQueue, process.PID)
 	if index != -1 {
 		fromQueue.Remove(index)
