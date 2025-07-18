@@ -65,7 +65,7 @@ func longTermScheduler() {
 func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	err := requestMemorySpace(process.PID, process.Size, process.PseudocodePath)
 	if err != nil {
-		slog.Warn("Memoria insuficiente para proceso", "PID", process.PID)
+		slog.Warn("Memoria insuficiente para proceso, queda en NEW y se reintentará cuando haya espacio", "PID", process.PID)
 		return
 	}
 	index := findProcessIndexByPID(fromQueue, process.PID)
