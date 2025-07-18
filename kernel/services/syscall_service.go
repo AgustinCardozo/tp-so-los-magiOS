@@ -2,70 +2,86 @@ package services
 
 import (
 	"fmt"
+	"log/slog"
+	"strconv"
+
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"log/slog"
-	"strconv"
 )
 
 func ExecuteIO(result models.PCBExecuteRequest) {
-	// Primero chequea si existe el dispositivo
-	deviceRequested, index, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-		return result.SyscallRequest.Values[0] == d.Name
+	// Obtenemos los parámetros de la syscall de I/O
+	deviceName := result.SyscallRequest.Values[0]
+	pid := result.SyscallRequest.Pid
+
+	// 1. Verificamos que un dispositivo con ese nombre esté conectado al sistema.
+	_, _, deviceExists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return d.Name == deviceName
 	})
 
-	if !exists || deviceRequested.Name == "" {
-		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
-		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "exit",
-		//})
+	if !deviceExists {
+		slog.Error(fmt.Sprintf("Dispositivo '%s' no encontrado. Finalizando proceso.", deviceName), "pid", pid)
+		// El proceso ya está en BLOCKED, lo movemos a EXIT porque la syscall es imposible.
+		MoveProcessToState(pid, models.EstadoExit, false)
 		return
 	}
 
-	// Se crea una lista auxiliar con dispositivos del mismo tipo
-	connectedDeviceListAux := models.ConnectedDeviceList.FindAll(func(d ioModel.Device) bool {
-		return result.SyscallRequest.Values[0] == d.Name
-	})
+	// 2. Agregamos el PID a una cola de espera lógica para ese tipo de dispositivo.
+	helpers.AddPidForDevice(deviceName, int(pid))
 
-	// Se busca los dispositivos que se encuentren libres
-	deviceRequestedAux, indexAux, exists := connectedDeviceListAux.Find(func(d ioModel.Device) bool {
-		return d.IsFree
-	})
-	helpers.AddPidForDevice(deviceRequested.Name, int(result.SyscallRequest.Pid))
+	// 3. Buscamos una instancia FÍSICA de ese dispositivo que esté LIBRE.
+	var freeDevice ioModel.Device
+	var freeDeviceIndex int = -1
+	var foundFreeDevice bool = false
 
-	// En caso de que no encuentre ningún dispositivo libre, se bloquea el proceso
-	if index < 0 || !exists {
-		slog.Debug("El dispositivo se encuentra ocupado...")
-		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("El dispositivo %s no se encuentra disponible", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "block",
-		//})
+	for i := 0; i < models.ConnectedDeviceList.Size(); i++ {
+		dev, _ := models.ConnectedDeviceList.Get(i)
+		if dev.Name == deviceName && dev.IsFree {
+			freeDevice = dev // <-- ESTA ES LA LÍNEA CORREGIDA
+			freeDeviceIndex = i
+			foundFreeDevice = true
+			break
+		}
+	}
+
+	// 4. Si NO hay dispositivos libres, el trabajo aquí termina.
+	if !foundFreeDevice {
+		slog.Info(fmt.Sprintf("## Dispositivo '%s' ocupado. PID <%d> queda en espera en la cola BLOCKED.", deviceName, pid))
+		// No hacemos nada más. El proceso ya está bloqueado y en la cola de espera lógica.
+		// La lógica en `FinishExecIOHandler` se encargará de despertarlo cuando un dispositivo se libere.
 		return
 	}
 
-	deviceRequestedAux.IsFree = false
-	deviceRequestedAux.PID = result.SyscallRequest.Pid
-	err := models.ConnectedDeviceList.Set(index+indexAux, deviceRequestedAux)
+	// 5. Si encontramos un dispositivo libre, lo asignamos y lo usamos.
+	slog.Info(fmt.Sprintf("## PID <%d> asignado al dispositivo '%s' (instancia en puerto %d).", pid, deviceName, freeDevice.Port))
+
+	// Marcamos la instancia específica del dispositivo como ocupada.
+	freeDevice.IsFree = false
+	freeDevice.PID = pid
+	err := models.ConnectedDeviceList.Set(freeDeviceIndex, freeDevice)
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
+		slog.Error("Error crítico al marcar el dispositivo como ocupado. Abortando I/O.", "err", err)
+		helpers.RemoveSpecificPidFromDevice(deviceName, int(pid))
+		MoveProcessToState(pid, models.EstadoExit, false)
 		return
 	}
 
-	device := ioModel.Device{Ip: deviceRequestedAux.Ip, Port: deviceRequestedAux.Port, Name: result.SyscallRequest.Values[0]}
+	// 6. Nos comunicamos con el dispositivo.
+	deviceForRequest := ioModel.Device{Ip: freeDevice.Ip, Port: freeDevice.Port, Name: deviceName}
 	sleepTime, _ := strconv.Atoi(result.SyscallRequest.Values[1])
-	err = SleepDevice(result.SyscallRequest.Pid, sleepTime, device)
 
+	err = SleepDevice(pid, sleepTime, deviceForRequest)
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		return
-	}
+		slog.Error("Falló la comunicación con el dispositivo de I/O.", "err", err, "pid", pid)
 
-	//Acá se bloquea el proceso
-	//server.SendJsonResponse(writer, map[string]interface{}{
-	//	"action": "block",
-	//})
+		// Si la comunicación falla, liberamos el dispositivo y movemos el proceso a EXIT.
+		freeDevice.IsFree = true
+		freeDevice.PID = 0
+		models.ConnectedDeviceList.Set(freeDeviceIndex, freeDevice)
+		helpers.RemoveSpecificPidFromDevice(deviceName, int(pid))
+		MoveProcessToState(pid, models.EstadoExit, false)
+	}
 }
 
 func ExecuteDUMP(result models.PCBExecuteRequest) {

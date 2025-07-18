@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"log/slog"
 	"net/http"
 	"strconv"
 	"time"
+
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 
 	cpuModels "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
@@ -77,6 +78,7 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 
 	tiempoEjecutado := time.Since(inicioEjecucion)
 
+	// Es crucial bloquear el PCB para actualizarlo de forma segura.
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
 	// Si el algoritmo escogido es
@@ -85,18 +87,12 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		// Est(n+1)        =                α          * R(n)           + (1 - α)                      * Est(n)
 		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
 	}
-	// Remover el proceso de la cola EXEC antes de cambiar de estado
-	index := findProcessIndexByPID(models.QueueExec, pcb.PID)
-	if index != -1 && result.StatusCodePCB != models.NeedExecuteSyscall && result.StatusCodePCB != models.NeedFinish {
-		models.QueueExec.Remove(index)
-	}
-
 	pcb.Mutex.Unlock()
 
 	switch result.StatusCodePCB {
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
-		EndProcess(pcb.PID, "")
+		EndProcess(pcb.PID, "") // EndProcess ya se encarga de moverlo de EXEC a EXIT
 		if size := helpers.HasMoreThanOnePidWaiting(); size {
 			pidWaiting, _, isSuccess := helpers.GetAndRemoveAnyWaitingPid()
 
@@ -110,41 +106,67 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 			}
 		}
 
-		//TransitionState(pcb, models.EstadoExit)
-		//models.QueueExit.Add(pcb)
-
 	case models.NeedReplan:
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando, pasando a READY", pcb.PID))
+		// Remover de EXEC y agregar a READY
+		index := findProcessIndexByPID(models.QueueExec, pcb.PID)
+		if index != -1 {
+			models.QueueExec.Remove(index)
+		}
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
 
 	case models.NeedInterrupt:
-		slog.Info(fmt.Sprintf("## (%d) - Desalojado por algoritmo SJF/SRT, pasando a READY", pcb.PID))
+		slog.Info(fmt.Sprintf("## (%d) - Desalojado por algoritmo, pasando a READY", pcb.PID))
+		// Remover de EXEC y agregar a READY
+		index := findProcessIndexByPID(models.QueueExec, pcb.PID)
+		if index != -1 {
+			models.QueueExec.Remove(index)
+		}
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
 
 	case models.NeedExecuteSyscall:
-		syscallName := result.SyscallRequest.Type
+		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s. Pasando a BLOCKED.", pcb.PID, result.SyscallRequest.Type))
 
-		if syscallName == "IO" {
-			go ExecuteIO(result)
+		// --- INICIO DE LA CORRECCIÓN ---
+
+		// 1. Remover el proceso de la cola de ejecución INMEDIATAMENTE.
+		index := findProcessIndexByPID(models.QueueExec, pcb.PID)
+		if index != -1 {
+			models.QueueExec.Remove(index)
+		} else {
+			// Esto es importante: si no estaba en EXEC, algo anda muy mal.
+			slog.Error("Error crítico: Se solicitó syscall pero el proceso no estaba en la cola de EXEC.", "pid", pcb.PID)
+			// Liberamos la CPU y evitamos que el sistema se cuelgue.
+			models.ConnectedCpuMap.MarkAsFree(CPUID)
+			NotifyToReady()
+			return // Salimos de la función para este proceso.
 		}
 
-		if syscallName == "DUMP_MEMORY" {
+		// 2. Cambiar su estado a BLOCKED y moverlo a la cola correcta.
+		TransitionState(pcb, models.EstadoBlocked)
+		models.QueueBlocked.Add(pcb)
+
+		// LOG OBLIGATORIO DE BLOQUEO POR IO
+		slog.Info(fmt.Sprintf("## (%d) - Bloqueado por: %s", pcb.PID, result.SyscallRequest.Type))
+
+		// 3. AHORA SÍ, iniciar la operación de I/O en una goroutine.
+		//    Las funciones de I/O ya no se preocupan por bloquear el proceso.
+		syscallName := result.SyscallRequest.Type
+		if syscallName == "IO" {
+			go ExecuteIO(result)
+		} else if syscallName == "DUMP_MEMORY" {
 			go ExecuteDUMP(result)
 		}
 
-		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, syscallName))
+		// --- FIN DE LA CORRECCIÓN ---
 	}
+
 	// Liberar CPU
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
 
-	//select {
-	//case models.NotifyReady <- 1:
-	//	// Se pudo enviar la notificación
-	//default:
-	//	// Ya hay una notificación pendiente, no hacemos nada
-	//}
+	// Notificar al planificador que una CPU se liberó.
 	NotifyToReady()
 }
 
