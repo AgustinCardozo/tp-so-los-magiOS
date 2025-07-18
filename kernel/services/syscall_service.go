@@ -2,11 +2,12 @@ package services
 
 import (
 	"fmt"
+	"log/slog"
+	"strconv"
+
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"log/slog"
-	"strconv"
 )
 
 func ExecuteIO(result models.PCBExecuteRequest) {
@@ -38,7 +39,8 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 	if index < 0 || !exists {
 		slog.Debug("El dispositivo se encuentra ocupado...")
 		helpers.AddPidForDevice(deviceRequested.Name, int(result.SyscallRequest.Pid))
-		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("El dispositivo %s no se encuentra disponible", result.SyscallRequest.Values[0]))
+		sleepTime, _ := strconv.Atoi(result.SyscallRequest.Values[1])
+		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("El dispositivo %s no se encuentra disponible", result.SyscallRequest.Values[0]), deviceRequested, sleepTime)
 		//server.SendJsonResponse(writer, map[string]interface{}{
 		//	"action": "block",
 		//})

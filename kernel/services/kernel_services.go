@@ -53,7 +53,7 @@ func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
 	slog.Debug(fmt.Sprintf("Response: %s", deviceResponse.Reason))
 
 	// se bloquea proceso
-	BlockedProcess(pid, deviceResponse.Reason)
+	BlockedProcess(pid, deviceResponse.Reason, device, timeSleep)
 	return nil
 }
 
@@ -129,7 +129,7 @@ func EndProcess(pid uint, reason string) {
 	//models.QueueExit.Add(pcb)
 }
 
-func BlockedProcess(pid uint, reason string) {
+func BlockedProcess(pid uint, reason string, device ioModel.Device, timeSleep int) {
 	slog.Debug(fmt.Sprintf("[%d] Se bloquea el proceso el proceso - Motivo: %s", pid, reason))
 	// Para que un proceso se bloquee tiene que estar en ejecución.
 	pcb, index, exists := models.QueueExec.Find(func(pcb *models.PCB) bool {
@@ -148,6 +148,9 @@ func BlockedProcess(pid uint, reason string) {
 			slog.Error(fmt.Sprintf("error al modificar el proceso %d", pcb.PID))
 		}
 	}
+	// Guardar info de IO pendiente
+	pcb.IODeviceName = device.Name
+	pcb.IOSleepTime = timeSleep
 	//models.QueueExec.Remove(index)
 
 	pcb, isSuccess, err := MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
@@ -179,7 +182,7 @@ func DumpServices(pid uint, size int) {
 		return
 	}
 
-	BlockedProcess(pid, "dumping services")
+	BlockedProcess(pid, "dumping services", ioModel.Device{}, 0) // Assuming no device/time for dumping
 
 	response, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/dump-memory", body)
 	var dumpMemoryResponse memoriaModel.DumpMemoryResponse
@@ -263,6 +266,9 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 		slog.Debug(fmt.Sprintf("Proceso eliminado de la cola de bloqueados <%d>", pid))
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
+		// Limpiar info de IO pendiente
+		pcb.IODeviceName = ""
+		pcb.IOSleepTime = 0
 		//writer.WriteHeader(http.StatusOK)
 		return found, errorMessage
 	}
@@ -290,6 +296,9 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 	TransitionState(pcb, models.EstadoSuspendidoReady)
 	models.QueueSuspReady.Add(pcb)
 	slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
+	// Limpiar info de IO pendiente
+	pcb.IODeviceName = ""
+	pcb.IOSleepTime = 0
 
 	NotifyToMediumScheduler()
 

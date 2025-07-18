@@ -66,6 +66,10 @@ type PCB struct {
 	Size           int        // Tamaño del proceso en memoria
 	RafagaEstimada float32    // Estimación de la próxima rafaga
 	Mutex          sync.Mutex // Mutex para proteger concurrencia
+
+	// --- NUEVO: Para IO pendiente ---
+	IODeviceName string `json:"-"` // Nombre del dispositivo de IO pendiente
+	IOSleepTime  int    `json:"-"` // Tiempo de IO pendiente (en ms)
 }
 
 type MemoryRequest struct {

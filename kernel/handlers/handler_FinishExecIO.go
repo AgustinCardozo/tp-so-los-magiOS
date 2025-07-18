@@ -3,9 +3,10 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"log/slog"
 	"net/http"
+
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 
 	ioModels "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
@@ -67,21 +68,27 @@ func processNextWaiting(pidWaiting uint, request ioModels.DeviceResponse, writer
 		return
 	}
 
-	var state models.Estado = models.EstadoExit
+	// Recuperar la info de IO pendiente
+	deviceName := pcb.IODeviceName
+	sleepTime := pcb.IOSleepTime
 
-	if pcb.EstadoActual == models.EstadoBlocked {
-		state = models.EstadoReady
-	}
-
-	if pcb.EstadoActual == models.EstadoReady {
-		state = models.EstadoSuspendidoReady
-	}
-
-	_, isSuccess, err := services.MoveProcessToState(pcb.PID, state, false)
-
-	if !isSuccess || err != nil {
-		slog.Error(fmt.Sprintf("Se produjo un error al mover el proceso <%d> a la cola <%s>. Qué rompimos? :(", pcb.PID, state))
-		http.Error(writer, fmt.Sprintf("Se produjo un error al mover el proceso <%d> a la cola <%s>. Qué rompimos? :(", pcb.PID, state), http.StatusBadRequest)
+	// Buscar el device en la lista de dispositivos conectados
+	device, _, found := models.ConnectedDeviceList.Find(func(d ioModels.Device) bool {
+		return d.Name == deviceName
+	})
+	if !found {
+		slog.Error(fmt.Sprintf("No se encontró el dispositivo <%s> para el proceso <%d>", deviceName, pcb.PID))
 		return
 	}
+
+	// Ejecutar la IO
+	err := services.SleepDevice(pcb.PID, sleepTime, device)
+	if err != nil {
+		slog.Error(fmt.Sprintf("Error al ejecutar IO para el proceso <%d>: %v", pcb.PID, err))
+		return
+	}
+
+	// Limpiar la info de IO pendiente
+	pcb.IODeviceName = ""
+	pcb.IOSleepTime = 0
 }
