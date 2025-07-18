@@ -81,6 +81,21 @@ func processNextWaiting(pidWaiting uint, request ioModels.DeviceResponse, writer
 		return
 	}
 
+	// Asignar el dispositivo al proceso (IsFree=false, PID=pcb.PID)
+	device.IsFree = false
+	device.PID = pcb.PID
+	// Actualizar el device en la lista
+	idx := -1
+	for i := 0; i < models.ConnectedDeviceList.Size(); i++ {
+		d, _ := models.ConnectedDeviceList.Get(i)
+		if d.Name == device.Name && d.Port == device.Port {
+			idx = i
+			break
+		}
+	}
+	if idx != -1 {
+		models.ConnectedDeviceList.Set(idx, device)
+	}
 	// Ejecutar la IO
 	err := services.SleepDevice(pcb.PID, sleepTime, device)
 	if err != nil {
