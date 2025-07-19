@@ -12,7 +12,6 @@ import (
 
 func SendInterruption(pid uint, portCpu int, ipCpu string) {
 	slog.Debug("Iniciando pedido de interrupción del proceso", "PID", pid)
-	//Conectarse con cpu y enviar PID
 	bodyRequest, err := json.Marshal(pid)
 	if err != nil {
 		slog.Error(fmt.Sprintf("Error al pasar a formato json el pid: %v", err))
@@ -28,7 +27,6 @@ func SendInterruption(pid uint, portCpu int, ipCpu string) {
 	}
 	defer resp.Body.Close()
 
-	//Recibir StatusOK por parte de CPU
 	if resp.StatusCode == http.StatusOK {
 		slog.Debug("CPU respondió OK para desalojar el PCB")
 	} else {
@@ -36,11 +34,16 @@ func SendInterruption(pid uint, portCpu int, ipCpu string) {
 	}
 }
 
-func GetPCBConMayorRafagaRestante() *models.PCB { // De los procesos en ejecución
-	var max *models.PCB
-	size := models.QueueExec.Size() // Guarda el tamaño actual de la lista QueueExec
+func GetPCBConMayorRafagaRestante() *models.PCB {
+	models.QueuesMutex.RLock()
+	defer models.QueuesMutex.RUnlock()
 
-	for i := 0; i < size; i++ {
+	var max *models.PCB
+	if models.QueueExec.Size() == 0 {
+		return nil
+	}
+
+	for i := 0; i < models.QueueExec.Size(); i++ {
 		pcb, err := models.QueueExec.Get(i)
 		if err != nil {
 			continue

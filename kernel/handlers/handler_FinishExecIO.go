@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -22,53 +21,47 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 			return
 		}
 
+		// Libera el dispositivo que terminó la IO
 		isSuccess, pid := services.FinishDevice(req.Port)
-
 		if !isSuccess {
-			slog.Error("Error al quitar el dispositivo. Qué rompimos? :(")
-			http.Error(writer, "Error al quitar el dispositivo. Qué rompimos? :(", http.StatusBadRequest)
+			slog.Error("Error al liberar el dispositivo. Qué rompimos? :(", "port", req.Port)
+			http.Error(writer, "Error interno al liberar dispositivo", http.StatusInternalServerError)
 			return
 		}
 
-		slog.Debug("Solicitud de finalización de IO recibida", "pid", pid)
-		slog.Debug(fmt.Sprintf("Motivo de desalojo: %s", req.Reason))
+		slog.Debug("Solicitud de finalización de IO recibida", "pid", pid, "motivo", req.Reason)
 
-		//chequeo si hay un otro proceso esperando por el dispostivo
-		//isSuccess, errorMessage := services.UnblockSyscallBlocked(uint(pid))
-		//
-		//if !isSuccess {
-		//	slog.Error(errorMessage)
-		//	http.Error(writer, errorMessage, http.StatusBadRequest)
-		//	return
-		//}
-		//helpers.AddPidForDevice(req.Name, pid)
+		// Desbloquea el proceso que estaba en IO
+		services.UnblockSyscallBlocked(uint(pid))
 
-		pids, _ := helpers.GetPidsForDevice(req.Name)
-		if pids != nil && len(pids) > 0 {
-			responseSent := ProcessNextWaitingDevice(req, writer)
-			if responseSent { // Si ProcessNextWaitingDevice ya envió una respuesta, salimos
-				return
-			}
-		}
+		// Ahora que el dispositivo está libre, intenta procesar el siguiente en la cola de espera para ESE dispositivo
+		ProcessNextWaitingDevice(req.Name, writer)
 
 		writer.WriteHeader(http.StatusOK)
-		services.NotifyToReady()
 	}
 }
 
-func ProcessNextWaitingDevice(request ioModels.DeviceResponse, writer http.ResponseWriter) bool {
-	for i := 0; i < models.ConnectedDeviceList.Size(); i++ {
-		pidWaiting, isSuccess := helpers.GetAndRemoveOnePidForDevice(request.Name)
-
-		if isSuccess {
-			isSuccess, errorMessage := services.UnblockSyscallBlocked(uint(pidWaiting))
-
-			if !isSuccess {
-				slog.Error(errorMessage)
-				http.Error(writer, errorMessage, http.StatusInternalServerError)
-				return true
-			}
-		}
+// ProcessNextWaitingDevice busca si hay algún proceso esperando por el tipo de dispositivo que se acaba de liberar
+// y, si lo hay, lo manda a ejecutar su IO.
+func ProcessNextWaitingDevice(deviceName string, writer http.ResponseWriter) {
+	pidWaiting, found := helpers.GetAndRemoveOnePidForDevice(deviceName)
+	if !found {
+		slog.Debug("No hay más procesos esperando por el dispositivo", "device", deviceName)
+		return
 	}
-	return false
+
+	slog.Debug("Se encontró un proceso esperando por el dispositivo", "pid", pidWaiting, "device", deviceName)
+
+	// Busca el PCB del proceso que estaba esperando en BLOCKED
+	pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(pidWaiting))
+	if !pcbFound {
+		slog.Error("No se encontró el PCB del proceso que esperaba la IO", "pid", pidWaiting)
+		return
+	}
+
+	// Lo manda a ejecutar la IO (el servicio se encargará de encontrar un dispositivo libre)
+	// Como la lógica viene de una IO que recién terminó, sabemos que hay al menos uno libre.
+	services.ExecuteIO(models.PCBExecuteRequest{
+		SyscallRequest: pcb.LastSyscallRequest, // Asumimos que guardamos la request en el PCB
+	})
 }

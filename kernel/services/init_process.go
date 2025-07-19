@@ -7,9 +7,8 @@ import (
 	"net/http"
 	"path/filepath"
 	"strconv"
-	"time"
-
 	"sync"
+	"time"
 
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
@@ -21,17 +20,13 @@ var (
 )
 
 func InitProcess(pseudocodeFile string, processSize int, additionalArgs []string) (*models.PCB, error) {
-	// Extraigo solo el nombre del archivo, por si viene una ruta
 	pseudocodeName := filepath.Base(pseudocodeFile)
 
-	// Ya no verifico existencia local, la verificación será en Memoria
-
-	parentPID := -1 // Valor por defecto (para el primer proceso o proceso raíz)
+	parentPID := -1
 	if len(additionalArgs) > 0 {
 		parentPIDVal, err := strconv.Atoi(additionalArgs[0])
 		if err != nil {
 			slog.Warn("No se pudo parsear ParentPID, utilizando valor por defecto -1")
-			parentPID = -1
 		} else {
 			parentPID = parentPIDVal
 		}
@@ -52,20 +47,21 @@ func InitProcess(pseudocodeFile string, processSize int, additionalArgs []string
 
 	TransitionState(pcb, models.EstadoNew)
 
+	models.QueuesMutex.Lock()
 	models.QueueNew.Add(pcb)
+	models.QueuesMutex.Unlock()
 
 	slog.Info(fmt.Sprintf("## PID %d Se crea el proceso - Estado : NEW", pid))
 	StartLongTermScheduler()
 	return pcb, nil
 }
 
-// Envía una solicitud a Memoria para asignar espacio y cargar instrucciones
-func requestMemorySpace(pid uint, processSize int) (bool, error) {
-	// Extraigo solo el nombre del archivo, por si viene una ruta
-	//pseudocodeName := filepath.Base(pseudocodePath)
+// requestMemorySpace valida y reserva espacio en memoria en un solo paso.
+func requestMemorySpace(pid uint, processSize int, path string) (bool, error) {
 	request := models.MemoryRequest{
 		PID:  pid,
 		Size: processSize,
+		Path: path,
 	}
 
 	body, err := json.Marshal(request)
@@ -73,26 +69,24 @@ func requestMemorySpace(pid uint, processSize int) (bool, error) {
 		return false, fmt.Errorf("error al serializar MemoryRequest: %v", err)
 	}
 
-	resp, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/capacidadUserMemory", body)
+	// El endpoint /cargarpcb ahora valida y crea.
+	resp, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/cargarpcb", body)
 	if err != nil {
 		return false, fmt.Errorf("error enviando request a Memoria: %v", err)
 	}
 	defer resp.Body.Close()
+
 	if resp.StatusCode == http.StatusOK {
-		return true, nil
+		return true, nil // Éxito
 	}
 
-	if resp.StatusCode == http.StatusNoContent {
-		return false, nil
-	}
-
-	return false, fmt.Errorf("respuesta inesperada de Memoria: código %d", resp.StatusCode)
+	// Cualquier otro status code se considera un fallo (ej: 500 por falta de espacio)
+	return false, nil
 }
 
 func generatePID() uint {
 	pidMutex.Lock()
 	defer pidMutex.Unlock()
-
 	pid := nextPID
 	nextPID++
 	return pid

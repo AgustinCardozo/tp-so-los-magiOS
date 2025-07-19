@@ -10,39 +10,44 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 )
 
-// func FinishProcess(pcb models.PCB) {
+// FinishProcess es llamado por el Planificador de Largo Plazo.
+// Toma un proceso de la cola EXIT, le notifica a Memoria que libere sus recursos y loguea las métricas finales.
 func FinishProcess() {
+	models.QueuesMutex.Lock()
+	if models.QueueExit.Size() == 0 {
+		models.QueuesMutex.Unlock()
+		return
+	}
 	pcb, err := models.QueueExit.Dequeue()
+	models.QueuesMutex.Unlock()
+
 	if err != nil {
-		slog.Error(fmt.Sprintf("Error al sacar pcb de QueueExit, ya que está vacía: %v", err))
+		slog.Error(fmt.Sprintf("Error al sacar pcb de QueueExit: %v", err))
 		return
 	}
 
 	slog.Debug("Iniciando finalización del proceso", "PID", pcb.PID)
-	//Conectarse con memoria y enviar PCB
 	bodyRequest, err := json.Marshal(pcb.PID)
 	if err != nil {
-		slog.Error(fmt.Sprintf("Error al pasar a formato json el pcb: %v", err))
+		slog.Error(fmt.Sprintf("Error al pasar a formato json el pid para liberar memoria: %v", err))
 		return
 	}
 	url := fmt.Sprintf("http://%s:%d/memoria/liberarpcb", models.KernelConfig.IpMemory, models.KernelConfig.PortMemory)
-	slog.Debug("Enviando PCB a memoria", slog.String("url", url))
+	slog.Debug("Enviando solicitud a memoria para liberar recursos", "PID", pcb.PID)
 
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(bodyRequest))
 	if err != nil {
-		slog.Error("Error enviando el PCB a ip:%s puerto:%d", models.KernelConfig.IpMemory, models.KernelConfig.PortMemory)
-	}
-	defer resp.Body.Close()
-
-	//Recibir StatusOK por parte de memoria
-	if resp.StatusCode == http.StatusOK {
-		slog.Info(fmt.Sprintf("## (<%d>) - Finaliza el proceso", pcb.PID))
-		slog.Debug("Memoria respondió OK al liberar PCB")
+		slog.Error("Error enviando el PCB a memoria para ser liberado", "error", err)
 	} else {
-		slog.Warn("Memoria respondió con error al liberar PCB", slog.Int("status", resp.StatusCode))
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			slog.Info(fmt.Sprintf("## (<%d>) - Finaliza el proceso", pcb.PID))
+		} else {
+			slog.Warn("Memoria respondió con error al liberar PCB", slog.Int("status", resp.StatusCode))
+		}
 	}
 
-	//Logear métricas
+	// Loguear métricas
 	slog.Info(fmt.Sprintf("## PID: (<%d>) - Métricas de estado - NEW_COUNT: %d; NEW_TIME_MS: %d; READY_COUNT: %d; READY_TIME_MS: %d; BLOCKED_COUNT: %d; BLOCKED_TIME_MS: %d; EXEC_COUNT: %d; EXEC_TIME_MS: %d; SUSP_BLOCKED_COUNT: %d; SUSP_BLOCKED_TIME_MS: %d; SUSP_READY_COUNT: %d; SUSP_READY_TIME_MS: %d",
 		pcb.PID,
 		pcb.ME[models.EstadoNew],
@@ -59,13 +64,5 @@ func FinishProcess() {
 		pcb.MT[models.EstadoSuspendidoReady].Milliseconds(),
 	))
 
-	//Liberar PCB asociado
-	slog.Debug("Liberado PCB de la cola de EXIT")
-	//Sumar chanel a mediano plazo
-	slog.Debug(fmt.Sprintf("NEW: %d, READY: %d, BLOCKED: %d, EXEC: %d, EXIT: %d, SUSPBLOCKED: %d, SUSPREADY: %d", models.QueueNew.Size(), models.QueueReady.Size(), models.QueueBlocked.Size(), models.QueueExec.Size(), models.QueueExec.Size(), models.QueueSuspBlocked.Size(), models.QueueSuspReady.Size()))
-
-	//Intentar inicializar un proceso de SUSP READY sino los de NEW
-	//Ya lo hace el plani de mediano plazo
 	StartLongTermScheduler()
-
 }

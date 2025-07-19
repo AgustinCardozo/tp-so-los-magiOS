@@ -54,18 +54,19 @@ const (
 )
 
 type PCB struct {
-	PID            uint                     // Identificador único del proceso
-	ParentPID      int                      // Identificador del proceso padre
-	PC             int                      // Program Counter
-	ME             map[Estado]int           // Métricas de Estado: cuántas veces pasó por cada estado
-	MT             map[Estado]time.Duration // Métricas de Tiempo por Estado
-	EstadoActual   Estado                   // Para saber en qué estado está actualmente
-	UltimoCambio   time.Time                // Para medir el tiempo que pasa en cada estado
-	PseudocodePath string
-	RafagaReal     float32    // Duración real de la rafaga actual
-	Size           int        // Tamaño del proceso en memoria
-	RafagaEstimada float32    // Estimación de la próxima rafaga
-	Mutex          sync.Mutex // Mutex para proteger concurrencia
+	PID                uint                     // Identificador único del proceso
+	ParentPID          int                      // Identificador del proceso padre
+	PC                 int                      // Program Counter
+	ME                 map[Estado]int           // Métricas de Estado: cuántas veces pasó por cada estado
+	MT                 map[Estado]time.Duration // Métricas de Tiempo por Estado
+	EstadoActual       Estado                   // Para saber en qué estado está actualmente
+	UltimoCambio       time.Time                // Para medir el tiempo que pasa en cada estado
+	PseudocodePath     string
+	RafagaReal         float32        // Duración real de la rafaga actual
+	Size               int            // Tamaño del proceso en memoria
+	RafagaEstimada     float32        // Estimación de la próxima rafaga
+	LastSyscallRequest SyscallRequest // Campo agregado para guardar la última syscall
+	Mutex              sync.Mutex     // Mutex para proteger concurrencia
 }
 
 type MemoryRequest struct {
@@ -116,3 +117,6 @@ type ProcessRequest struct {
 var NotifyReady = make(chan int, 1)
 var NotifyLongScheduler = make(chan int, 1)
 var NotifyMediumScheduler = make(chan int, 1)
+
+// ########## CORREGIDO: Cambiado a RWMutex para permitir lecturas concurrentes ##########
+var QueuesMutex sync.RWMutex

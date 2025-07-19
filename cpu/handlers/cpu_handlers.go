@@ -2,57 +2,57 @@ package handlers
 
 import (
 	"encoding/json"
+	"log/slog"
+	"net/http"
+
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/services"
 	kernelModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	memoriaModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
-	"log/slog"
-	"net/http"
 )
 
 func ExecuteProcessHandler(cpuConfig *models.Config) func(http.ResponseWriter, *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var instructionRequest memoriaModel.InstructionRequest
+		var pcbRequest kernelModel.PCBExecuteRequest
 
-		// Decodifica el request (codificado en formato json).
-		err := json.NewDecoder(r.Body).Decode(&instructionRequest)
+		// Decodifica el request del Kernel (codificado en formato json).
+		err := json.NewDecoder(r.Body).Decode(&pcbRequest)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 
-		request := memoriaModel.InstructionRequest{
-			Pid:      instructionRequest.Pid,
-			PC:       instructionRequest.PC,
-			PathName: instructionRequest.PathName,
-		}
+		// Usamos el tipo correcto que espera el ciclo de instrucción
+		request := pcbRequest
 
 		models.CpuRegisters.PC = uint(request.PC)
 
 		var isFinished, isBlocked, isSyscall bool = false, false, false
 		var syscallRequest kernelModel.SyscallRequest
 
-		models.InterruptControl.PID = int(instructionRequest.Pid)
+		models.InterruptControl.PID = int(request.PID)
 		for !models.InterruptControl.InterruptPending && !isFinished && !isBlocked {
+			// Pasamos la variable 'request' del tipo correcto
 			fetchResult := services.Fetch(request, cpuConfig)
 
 			if fetchResult.Instruction == "" {
-				w.WriteHeader(http.StatusNotFound)
-				return
+				// Si no hay instrucción, probablemente el PC está fuera de rango, finalizamos.
+				isFinished = true
+				continue
 			}
 
-			services.DecodeAndExecute(instructionRequest.Pid, fetchResult.Instruction, cpuConfig, &isFinished, &isBlocked, &isSyscall, &syscallRequest)
+			services.DecodeAndExecute(request.PID, fetchResult.Instruction, cpuConfig, &isFinished, &isBlocked, &isSyscall, &syscallRequest)
 
 			if !isFinished && fetchResult.IsLast {
 				isFinished = fetchResult.IsLast
 			}
 
+			// Actualizamos el PC en nuestra variable local para el siguiente fetch
 			request.PC = int(models.CpuRegisters.PC)
 		}
 
 		response := kernelModel.PCBExecuteRequest{
-			PID: request.Pid,
+			PID: request.PID,
 			PC:  request.PC,
 		}
 
@@ -66,21 +66,25 @@ func ExecuteProcessHandler(cpuConfig *models.Config) func(http.ResponseWriter, *
 			slog.Debug("ExecuteProcessHandler need re-plan")
 		}
 
-		if isSyscall && !isFinished {
-			response.StatusCodePCB = kernelModel.NeedExecuteSyscall
+		if isSyscall {
 			response.SyscallRequest = syscallRequest
-			slog.Debug("ExecuteProcessHandler need execute syscall")
+			if isBlocked || isFinished {
+				// Si la syscall es bloqueante (IO) o finaliza (EXIT)
+				response.StatusCodePCB = kernelModel.NeedExecuteSyscall
+			}
 		}
 
 		if isFinished && !isBlocked && !models.InterruptControl.InterruptPending {
-			if isBlocked {
-				response.SyscallRequest = syscallRequest
-			}
 			response.StatusCodePCB = kernelModel.NeedFinish
 			slog.Debug("ExecuteProcessHandler need finish")
 		}
 
+		// Limpieza final antes de responder
 		models.InterruptControl.InterruptPending = false
+		models.InterruptControl.PID = -1
+		services.Cache.RemoveProcessFromCache(uint(request.PID))
+		services.RemoveTLBEntriesByPID(uint(request.PID))
+
 		server.SendJsonResponse(w, response)
 	}
 }
@@ -103,6 +107,5 @@ func InterruptProcessHandler() func(http.ResponseWriter, *http.Request) {
 			slog.Error("No existe ese proceso ejecutandose en esta cpu para interrumpirlo", slog.Int("pid", pid))
 			w.WriteHeader(http.StatusBadRequest)
 		}
-
 	}
 }

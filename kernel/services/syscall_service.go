@@ -1,86 +1,156 @@
 package services
 
 import (
+	"encoding/json"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"log/slog"
-	"strconv"
+	memoriaModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
 
-func ExecuteIO(result models.PCBExecuteRequest) {
-	// Primero chequea si existe el dispositivo
-	deviceRequested, index, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-		return result.SyscallRequest.Values[0] == d.Name
-	})
+// ExecuteSyscall centraliza el manejo de syscalls que no son de I/O directo.
+func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWriter) {
+	slog.Info(fmt.Sprintf("## %d - Solicitó syscall: %s", syscallRequest.Pid, syscallRequest.Type))
+	switch syscallRequest.Type {
+	case "INIT_PROC":
+		if len(syscallRequest.Values) < 2 {
+			slog.Error("INIT_PROC necesita 2 parametros: path y tamaño")
+			if writer != nil {
+				http.Error(writer, "Parametros insuficientes", http.StatusBadRequest)
+			}
+			return
+		}
+		parentPID := syscallRequest.Pid
+		pseudocodeFile := syscallRequest.Values[0]
+		processSize, err := strconv.Atoi(syscallRequest.Values[1])
+		if err != nil {
+			slog.Error("Tamaño de proceso inválido", "valor", syscallRequest.Values[1])
+			if writer != nil {
+				http.Error(writer, "Tamaño de proceso inválido", http.StatusBadRequest)
+			}
+			return
+		}
+		additionalArgs := []string{fmt.Sprintf("%d", parentPID)}
+		_, err = InitProcess(pseudocodeFile, processSize, additionalArgs)
+		if err != nil {
+			if writer != nil {
+				http.Error(writer, err.Error(), http.StatusInternalServerError)
+			}
+			return
+		}
+		if writer != nil {
+			server.SendJsonResponse(writer, map[string]interface{}{"action": "continue"})
+		}
 
-	if !exists || deviceRequested.Name == "" {
-		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
-		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "exit",
-		//})
-		return
+	case "EXIT":
+		EndProcess(syscallRequest.Pid, fmt.Sprintf("Se ejecuta syscall %s", syscallRequest.Type))
+		if writer != nil {
+			server.SendJsonResponse(writer, map[string]interface{}{"action": "exit"})
+		}
+	default:
+		slog.Error("Invalid syscall type", slog.String("type", syscallRequest.Type))
+		if writer != nil {
+			http.Error(writer, fmt.Sprintf("Tipo de syscall inválido: %s", syscallRequest.Type), http.StatusBadRequest)
+		}
 	}
-
-	// Se crea una lista auxiliar con dispositivos del mismo tipo
-	connectedDeviceListAux := models.ConnectedDeviceList.FindAll(func(d ioModel.Device) bool {
-		return result.SyscallRequest.Values[0] == d.Name
-	})
-
-	// Se busca los dispositivos que se encuentren libres
-	deviceRequestedAux, indexAux, exists := connectedDeviceListAux.Find(func(d ioModel.Device) bool {
-		return d.IsFree
-	})
-	helpers.AddPidForDevice(deviceRequested.Name, int(result.SyscallRequest.Pid))
-
-	// En caso de que no encuentre ningún dispositivo libre, se bloquea el proceso
-	if index < 0 || !exists {
-		slog.Debug("El dispositivo se encuentra ocupado...")
-		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("El dispositivo %s no se encuentra disponible", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "block",
-		//})
-		return
-	}
-
-	deviceRequestedAux.IsFree = false
-	deviceRequestedAux.PID = result.SyscallRequest.Pid
-	err := models.ConnectedDeviceList.Set(index+indexAux, deviceRequestedAux)
-	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		return
-	}
-
-	device := ioModel.Device{Ip: deviceRequestedAux.Ip, Port: deviceRequestedAux.Port, Name: result.SyscallRequest.Values[0]}
-	sleepTime, _ := strconv.Atoi(result.SyscallRequest.Values[1])
-	err = SleepDevice(result.SyscallRequest.Pid, sleepTime, device)
-
-	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		return
-	}
-
-	//Acá se bloquea el proceso
-	//server.SendJsonResponse(writer, map[string]interface{}{
-	//	"action": "block",
-	//})
 }
 
-func ExecuteDUMP(result models.PCBExecuteRequest) {
-	pcb, index, exists := models.QueueExec.Find(func(pcb *models.PCB) bool {
-		return pcb.PID == result.SyscallRequest.Pid
+// ExecuteIO maneja la lógica de la syscall de I/O.
+func ExecuteIO(result models.PCBExecuteRequest) {
+	models.QueuesMutex.RLock()
+	pcb, _, pcbFound := FindPCBInAnyQueueProtected(result.SyscallRequest.Pid)
+	models.QueuesMutex.RUnlock()
+
+	if !pcbFound {
+		slog.Error("No se encontró el PCB para la syscall de IO", "pid", result.SyscallRequest.Pid)
+		EndProcess(result.SyscallRequest.Pid, "Error interno: PCB no encontrado")
+		return
+	}
+	pcb.LastSyscallRequest = result.SyscallRequest
+
+	deviceName := result.SyscallRequest.Values[0]
+
+	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return d.Name == deviceName
 	})
-	if !exists || index == -1 {
-		slog.Warn("TODO: ver que pasa en este caso por ahora hago un exit")
-		//server.SendJsonResponse(writer, map[string]string{
-		//	"action": "exit",
-		//})
+	if !exists {
+		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", deviceName))
+		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontro al dispositivo %s", deviceName))
+		return
+	}
+
+	helpers.AddPidForDevice(deviceName, int(result.SyscallRequest.Pid))
+
+	deviceToUse, index, deviceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return d.Name == deviceName && d.IsFree
+	})
+
+	if !deviceFound {
+		slog.Debug("Dispositivo ocupado, proceso encolado", "device", deviceName, "pid", result.SyscallRequest.Pid)
+		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("Dispositivo %s ocupado", deviceName))
+		return
+	}
+
+	deviceToUse.IsFree = false
+	deviceToUse.PID = result.SyscallRequest.Pid
+	err := models.ConnectedDeviceList.Set(index, deviceToUse)
+	if err != nil {
+		slog.Error("Error al marcar dispositivo como ocupado", "error", err)
+		helpers.RemoveSpecificPidFromDevice(deviceName, int(result.SyscallRequest.Pid))
+		AddProcessToReady(pcb)
+		return
+	}
+
+	sleepTime, _ := strconv.Atoi(result.SyscallRequest.Values[1])
+	err = SleepDevice(result.SyscallRequest.Pid, sleepTime, deviceToUse)
+	if err != nil {
+		slog.Error("Error en la comunicación con el dispositivo de IO", "error", err)
+		deviceToUse.IsFree = true
+		deviceToUse.PID = 0
+		models.ConnectedDeviceList.Set(index, deviceToUse)
+		helpers.RemoveSpecificPidFromDevice(deviceName, int(result.SyscallRequest.Pid))
+		AddProcessToReady(pcb)
+	}
+}
+
+// ExecuteDUMP maneja la lógica de la syscall DUMP_MEMORY.
+func ExecuteDUMP(result models.PCBExecuteRequest) {
+	models.QueuesMutex.RLock()
+	pcb, _, exists := FindPCBInAnyQueueProtected(result.SyscallRequest.Pid)
+	models.QueuesMutex.RUnlock()
+
+	if !exists {
+		slog.Warn("Proceso para DUMP no encontrado")
 		return
 	}
 	DumpServices(uint(pcb.PID), pcb.Size)
-	//server.SendJsonResponse(writer, map[string]string{
-	//	"action": "continue",
-	//})
+}
+
+// DumpServices es la implementación de la syscall DUMP_MEMORY.
+func DumpServices(pid uint, size int) {
+	var request = memoriaModel.DumpMemoryRequest{Pid: pid, Size: size}
+	body, err := json.Marshal(request)
+	if err != nil {
+		slog.Error("error al serializar DumpMemoryRequest", "message", err.Error())
+		return
+	}
+
+	BlockedProcess(pid, "dumping services")
+
+	response, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/dump-memory", body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		slog.Error("Error en la solicitud de DUMP a memoria", "error", err)
+		EndProcess(pid, "Error en DUMP_MEMORY")
+		return
+	}
+	defer response.Body.Close()
+
+	UnblockSyscallBlocked(pid)
 }
