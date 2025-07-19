@@ -19,6 +19,7 @@ var (
 	pidMutex sync.Mutex
 )
 
+// InitProcess crea un nuevo PCB y lo añade a la cola NEW.
 func InitProcess(pseudocodeFile string, processSize int, additionalArgs []string) (*models.PCB, error) {
 	pseudocodeName := filepath.Base(pseudocodeFile)
 
@@ -51,12 +52,12 @@ func InitProcess(pseudocodeFile string, processSize int, additionalArgs []string
 	models.QueueNew.Add(pcb)
 	models.QueuesMutex.Unlock()
 
-	slog.Info(fmt.Sprintf("## PID %d Se crea el proceso - Estado : NEW", pid))
-	StartLongTermScheduler()
+	slog.Info(fmt.Sprintf("## (%d) Se crea el proceso - Estado: NEW", pid))
+	StartLongTermScheduler() // Notificar al LTS que hay un nuevo proceso.
 	return pcb, nil
 }
 
-// requestMemorySpace valida y reserva espacio en memoria en un solo paso.
+// requestMemorySpace pide a Memoria que cree las estructuras para un proceso. Devuelve true si tuvo éxito.
 func requestMemorySpace(pid uint, processSize int, path string) (bool, error) {
 	request := models.MemoryRequest{
 		PID:  pid,
@@ -69,21 +70,18 @@ func requestMemorySpace(pid uint, processSize int, path string) (bool, error) {
 		return false, fmt.Errorf("error al serializar MemoryRequest: %v", err)
 	}
 
-	// El endpoint /cargarpcb ahora valida y crea.
+	// El endpoint /cargarpcb valida si hay espacio y crea las estructuras.
 	resp, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/cargarpcb", body)
 	if err != nil {
 		return false, fmt.Errorf("error enviando request a Memoria: %v", err)
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == http.StatusOK {
-		return true, nil // Éxito
-	}
-
-	// Cualquier otro status code se considera un fallo (ej: 500 por falta de espacio)
-	return false, nil
+	// 200 OK significa éxito. Cualquier otro status code se considera un fallo (ej: 409 por falta de espacio).
+	return resp.StatusCode == http.StatusOK, nil
 }
 
+// generatePID genera un ID de proceso único de forma segura.
 func generatePID() uint {
 	pidMutex.Lock()
 	defer pidMutex.Unlock()

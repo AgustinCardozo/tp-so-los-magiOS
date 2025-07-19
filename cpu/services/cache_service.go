@@ -11,14 +11,13 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
 )
 
-// PageCache representa la caché de páginas de la CPU.
 type PageCache struct {
-	Entries      []models.CacheEntry // Slice de punteros a entradas de caché para permitir nil
-	MaxEntries   int                 // Cantidad máxima de entradas
-	Algorithm    string              // Algoritmo de reemplazo (CLOCK o CLOCK-M)
-	ClockPointer int                 // Puntero para el algoritmo CLOCK/CLOCK-M
-	Mutex        sync.Mutex          // Mutex para control de concurrencia
-	PageMap      map[string]int      // Mapa para búsqueda rápida: "PID-PageNumber" -> Índice en Entries
+	Entries      []models.CacheEntry
+	MaxEntries   int
+	Algorithm    string
+	ClockPointer int
+	Mutex        sync.Mutex
+	PageMap      map[string]int
 }
 
 var Cache *PageCache
@@ -74,7 +73,7 @@ func (cache *PageCache) Get(pid uint, page int) ([]byte, bool) {
 	}
 
 	cache.Entries[index].UseBit = true
-	slog.Info(fmt.Sprintf("PID: %d - Cache Hit - Pagina: %d", pid, page))
+	slog.Info(fmt.Sprintf("PID: <%d> - Cache Hit - Pagina: <%d>", pid, page))
 	return cache.Entries[index].Content, true
 }
 
@@ -107,13 +106,13 @@ func (cache *PageCache) Put(pid uint, pageNumber int, frameAsignado int, content
 		PageNumber:  pageNumber,
 		Content:     content,
 		Frame:       frameAsignado,
-		ModifiedBit: false, // Una página recién cargada no está modificada
+		ModifiedBit: false,
 		UseBit:      true,
 	}
 	cache.Entries = append(cache.Entries, newCacheEntry)
 	index := len(cache.Entries) - 1
 	cache.PageMap[key] = index
-	slog.Info(fmt.Sprintf("PID: %d - Cache Add - Pagina: %d", pid, pageNumber))
+	slog.Info(fmt.Sprintf("PID: <%d> - Cache Add - Pagina: <%d>", pid, pageNumber))
 	slog.Debug(fmt.Sprintf("Cache Add: PID %d, Page %d en nuevo slot %d. Total: %d/%d", pid, pageNumber, index, len(cache.Entries), cache.MaxEntries))
 }
 
@@ -150,7 +149,7 @@ func (cache *PageCache) replaceVictim(newPID uint, newPage int, newFrame int, ne
 	}
 
 	cache.PageMap[getEntryKey(newPID, newPage)] = victimIndex
-	slog.Info(fmt.Sprintf("PID: %d - Cache Replace - Pagina: %d", newPID, newPage))
+	slog.Info(fmt.Sprintf("PID: <%d> - Cache Replace - Pagina: <%d>", newPID, newPage))
 	slog.Debug(fmt.Sprintf("Nueva página (PID %d, Page %d) cargada en slot %d de caché.", newPID, newPage, victimIndex))
 
 	cache.advancePointer()
@@ -192,10 +191,11 @@ func (cache *PageCache) findVictimIndexClockM() int {
 }
 
 func (cache *PageCache) advancePointer() {
-	cache.ClockPointer = (cache.ClockPointer + 1) % cache.MaxEntries
+	if cache.MaxEntries > 0 {
+		cache.ClockPointer = (cache.ClockPointer + 1) % cache.MaxEntries
+	}
 }
 
-// RemoveProcessFromCache escribe las páginas modificadas a memoria y luego limpia las entradas del proceso.
 func (cache *PageCache) RemoveProcessFromCache(pid uint) {
 	if !IsEnabled() {
 		return
@@ -251,5 +251,5 @@ func writeToMemory(pid uint, frame int, content []byte) {
 		slog.Error(fmt.Sprintf("Fallo la escritura en Memoria para PID %d: %v", pid, err))
 		return
 	}
-	slog.Info(fmt.Sprintf("PID: %d - Memory Update - Página: %d - Frame: %d", pid, physicalAddress/models.MemConfig.PageSize, frame))
+	slog.Info(fmt.Sprintf("PID: <%d> - Memory Update - Página: <%d> - Frame: <%d>", pid, physicalAddress/models.MemConfig.PageSize, frame))
 }

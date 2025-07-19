@@ -98,7 +98,8 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 		slog.Info("Se desconecta un dispositivo de I/O", "device", device.Name, "port", device.Port)
 
 		// 1. Finalizar el proceso que estaba corriendo en esa IO (si lo había)
-		if device.Pid != 10000000 { // 10000000 es el PID inválido que indica que no había proceso
+		// El PID inválido indica que no había proceso en ejecución
+		if device.Pid != 10000000 {
 			services.EndProcess(device.Pid, fmt.Sprintf("Dispositivo %s desconectado durante su ejecución.", device.Name))
 		}
 
@@ -112,15 +113,21 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 			return d.Name == device.Name
 		})
 
-		// 4. Si no quedan más dispositivos de ese tipo, finalizar todos los procesos en la cola de espera.
+		// 4. Si no quedan más, finalizar todos los procesos en la cola de espera.
 		if !otherExists {
 			slog.Warn("No quedan más dispositivos del tipo, finalizando procesos en espera", "device", device.Name)
+
+			models.QueuesMutex.Lock()
 			pidsWaiting, _ := helpers.GetPidsForDevice(device.Name)
+			models.QueuesMutex.Unlock()
+
 			for _, pid := range pidsWaiting {
 				services.EndProcess(uint(pid), fmt.Sprintf("Todos los dispositivos %s se desconectaron.", device.Name))
 			}
 			// Limpiar la cola de espera para ese dispositivo
+			models.QueuesMutex.Lock()
 			helpers.RemoveDeviceFromWaiting(device.Name)
+			models.QueuesMutex.Unlock()
 		}
 
 		server.SendJsonResponse(writer, device)

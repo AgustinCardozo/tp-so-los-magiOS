@@ -11,7 +11,8 @@ import (
 )
 
 // FinishProcess es llamado por el Planificador de Largo Plazo.
-// Toma un proceso de la cola EXIT, le notifica a Memoria que libere sus recursos y loguea las métricas finales.
+// Toma un proceso de la cola EXIT, notifica a Memoria que libere sus recursos, loguea métricas y
+// notifica de nuevo al LTS por si se liberó espacio para otro proceso.
 func FinishProcess() {
 	models.QueuesMutex.Lock()
 	if models.QueueExit.Size() == 0 {
@@ -64,5 +65,6 @@ func FinishProcess() {
 		pcb.MT[models.EstadoSuspendidoReady].Milliseconds(),
 	))
 
+	// Notificar al LTS, ya que la finalización de un proceso puede haber liberado memoria.
 	StartLongTermScheduler()
 }

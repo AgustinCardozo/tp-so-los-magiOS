@@ -5,12 +5,9 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"sync"
 
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
 )
-
-var uMemoryLock sync.Mutex
 
 // Estructura para recibir la request del kernel
 type UserMemoryRequest struct {
@@ -18,47 +15,42 @@ type UserMemoryRequest struct {
 	Size int  `json:"Size"`
 }
 
+// UserMemoryCapacityHandler es obsoleto, la lógica fue integrada en ReserveMemoryHandler.
+// Se mantiene por si se decide reactivar el flujo de dos pasos, pero no debería ser llamado.
 func UserMemoryCapacityHandler(w http.ResponseWriter, r *http.Request) {
-	// Validación método HTTP
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	// Decodificar la request
 	var req UserMemoryRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		slog.Error("Invalid request", "error", err)
 		http.Error(w, "Invalid request", http.StatusBadRequest)
 		return
 	}
+	defer r.Body.Close()
 
-	pid := req.PID
-	size := req.Size
+	slog.Debug("Verificando capacidad de memoria (flujo obsoleto)", "PID", req.PID, "Size", req.Size)
 
-	slog.Debug("Verificando capacidad de memoria", "PID", pid, "Size", size)
-
-	// Calcula cuántas páginas necesita
 	pageSize := models.MemoryConfig.PageSize
-	pageCount := int(math.Ceil(float64(size) / float64(pageSize)))
-	slog.Debug("Page count calculado", "pid", pid, "size", size, "pageCount", pageCount)
+	pageCount := int(math.Ceil(float64(req.Size) / float64(pageSize)))
 
-	// Verifico que haya frames libres suficientes
-	uMemoryLock.Lock()
+	models.GlobalMemoryLock.Lock()
 	freeFramesCount := 0
 	for _, free := range models.FreeFrames {
 		if free {
 			freeFramesCount++
 		}
 	}
-	uMemoryLock.Unlock()
+	models.GlobalMemoryLock.Unlock()
 
 	if freeFramesCount < pageCount {
-		slog.Debug("Memoria insuficiente", "PID", pid, "necesita", pageCount, "libres", freeFramesCount)
-		w.WriteHeader(http.StatusNoContent) // o 204: no hay contenido, pero no es error
+		slog.Debug("Memoria insuficiente", "PID", req.PID, "necesita", pageCount, "libres", freeFramesCount)
+		http.Error(w, "Memoria insuficiente", http.StatusConflict) // 409 Conflict es más semántico
 		return
 	}
 
-	slog.Debug("Capacidad de memoria verificada exitosamente", "PID", pid, "framesLibres", freeFramesCount, "framesNecesarios", pageCount)
+	slog.Debug("Capacidad de memoria verificada exitosamente", "PID", req.PID)
 	w.WriteHeader(http.StatusOK)
 }

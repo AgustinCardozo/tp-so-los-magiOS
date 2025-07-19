@@ -7,91 +7,48 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
 )
 
-// ClearMemoryOfProcess libera todos los recursos de memoria de un proceso específico
+// ClearMemoryProcess libera todos los recursos de memoria de un proceso específico de forma atómica.
 func ClearMemoryProcess(pid uint) error {
-	ProcessTableLock.Lock()
-	defer ProcessTableLock.Unlock()
+	models.GlobalMemoryLock.Lock() // Lock de escritura para toda la operación de limpieza.
+	defer models.GlobalMemoryLock.Unlock()
 
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
-	// Verificar que el proceso existe
 	process, exists := models.ProcessTable[pid]
 	if !exists {
-		err := fmt.Errorf("proceso PID %d no existe", pid)
-		slog.Error(err.Error())
-		return err
+		// Si el proceso no existe, no hay nada que hacer.
+		return fmt.Errorf("proceso PID %d no existe para ser eliminado", pid)
 	}
 
-	// Obtener métricas antes de eliminar el proceso
-	metrics := models.ProcessMetrics[pid]
-
-	// Verificar si el proceso está en swap y deswapearlo primero
+	// Si el proceso está en SWAP, eliminamos su entrada.
+	// No es necesario leerlo del archivo, solo limpiar su registro.
 	if _, inSwap := models.ProcessSwapTable[pid]; inSwap {
-		slog.Debug("Proceso encontrado en swap, deswapeando antes de eliminar", "pid", pid)
-		err := RemoveProcessInSwap(pid)
-		if err != nil {
-			slog.Error("Error al deswapear proceso", "pid", pid, "error", err)
-			return fmt.Errorf("error al deswapear proceso PID %d: %v", pid, err)
+		delete(models.ProcessSwapTable, pid)
+		slog.Debug("Entrada de SWAP eliminada para proceso", "pid", pid)
+	}
+
+	// Liberar todos los frames asignados al proceso que están en memoria principal.
+	if framesEntry, ok := models.ProcessFramesTable[pid]; ok {
+		for _, frameIndex := range framesEntry.Frames {
+			if frameIndex >= 0 && frameIndex < len(models.FreeFrames) {
+				models.FreeFrames[frameIndex] = true
+			}
 		}
 	}
 
-	// Liberar todos los frames asignados al proceso
-	framesLiberados := 0
-	pageTableRoot, exists := models.PageTables[pid]
-	if exists {
-		framesLiberados = releaseProcessFrames(pageTableRoot, pid)
-	}
-
-	// Eliminar la tabla de páginas del proceso
+	// Limpiar todas las tablas y mapas asociados al PID.
 	delete(models.PageTables, pid)
-
-	// Eliminar las instrucciones del proceso
 	delete(models.InstructionsMap, pid)
-
-	// Eliminar el proceso de la tabla de procesos
 	delete(models.ProcessTable, pid)
+	delete(models.ProcessFramesTable, pid)
 
-	// Eliminar las métricas del proceso
+	metrics := models.ProcessMetrics[pid]
 	delete(models.ProcessMetrics, pid)
 
-	// Generar log obligatorio con las métricas
-	slog.Info(fmt.Sprintf("## PID: %d - Proceso Destruido - Métricas - Acc.T.Pag: %d; Inst.Sol.: %d; SWAP: %d; Mem.Prin.: %d; Lec.Mem.: %d; Esc.Mem.: %d",
-		pid, metrics.PageTableAccesses, metrics.InstructionFetches, metrics.SwapsOut, metrics.SwapsIn, metrics.Reads, metrics.Writes))
+	// Log obligatorio con las métricas.
+	if metrics != nil {
+		slog.Info(fmt.Sprintf("## PID: <%d> - Proceso Destruido - Métricas - Acc.T.Pag: <%d>; Inst.Sol.: <%d>; SWAP_OUT: <%d>; SWAP_IN: <%d>; Lec.Mem.: <%d>; Esc.Mem.: <%d>",
+			pid, metrics.PageTableAccesses, metrics.InstructionFetches, metrics.SwapsOut, metrics.SwapsIn, metrics.Reads, metrics.Writes))
+	}
 
-	slog.Debug("Proceso finalizado correctamente",
-		"pid", pid,
-		"frames_liberados", framesLiberados,
-		"paginas", process.Pages)
-
+	slog.Debug("Proceso finalizado y recursos liberados correctamente", "pid", pid, "paginas", len(process.Pages))
 	return nil
-}
-
-// releaseProcessFrames recorre recursivamente la tabla de páginas y libera todos los frames
-func releaseProcessFrames(pageTableLevel *models.PageTableLevel, pid uint) int {
-	if pageTableLevel == nil {
-		return 0
-	}
-
-	framesLiberados := 0
-
-	// Si es una hoja (último nivel), liberar el frame
-	if pageTableLevel.IsLeaf && pageTableLevel.Entry != nil {
-		frame := pageTableLevel.Entry.Frame
-		if frame >= 0 && frame < len(models.FreeFrames) {
-			models.FreeFrames[frame] = true
-			framesLiberados++
-			slog.Debug("Frame liberado", "pid", pid, "frame", frame)
-		}
-		return framesLiberados
-	}
-
-	// Si no es hoja, recorrer recursivamente todos los sub-niveles
-	if pageTableLevel.SubTables != nil {
-		for _, subTable := range pageTableLevel.SubTables {
-			framesLiberados += releaseProcessFrames(subTable, pid)
-		}
-	}
-
-	return framesLiberados
 }

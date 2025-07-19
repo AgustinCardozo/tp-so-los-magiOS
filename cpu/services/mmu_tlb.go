@@ -16,14 +16,12 @@ var (
 	tlb          []models.TLBEntry
 	tlbMaxSize   int
 	tlbAlgorithm string
-	tlbCounter   int64 // Para LRU
 	tlbMutex     sync.Mutex
 )
 
 func InitTLB() {
 	tlbMaxSize = models.CpuConfig.TlbEntries
 	tlbAlgorithm = models.CpuConfig.TlbReplacement
-	tlbCounter = 0
 	if tlbMaxSize > 0 {
 		tlb = make([]models.TLBEntry, 0, tlbMaxSize)
 		slog.Debug("TLB inicializada", "entradas", tlbMaxSize, "algoritmo", tlbAlgorithm)
@@ -58,34 +56,35 @@ func TranslateAddress(pid uint, logicalAddress int) int {
 	if tlbMaxSize <= 0 {
 		frame := RequestMemoryFrame(pid, pageNumber)
 		if frame == -1 {
-			return -1
+			return -1 // Violación de segmento
 		}
 		slog.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Página: %d - Marco: %d", pid, pageNumber, frame))
 		return frame*pageSize + offset
 	}
 
 	// Lógica de TLB
+	tlbMutex.Lock()
+	defer tlbMutex.Unlock()
+
 	if frame, ok := searchTLB(pid, pageNumber); ok {
-		slog.Info(fmt.Sprintf("PID: %d - TLB HIT - Pagina: %d", pid, pageNumber))
-		slog.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Página: %d - Marco: %d", pid, pageNumber, frame))
+		slog.Info(fmt.Sprintf("PID: <%d> - TLB HIT - Pagina: <%d>", pid, pageNumber))
+		slog.Info(fmt.Sprintf("PID: <%d> - OBTENER MARCO - Página: <%d> - Marco: <%d>", pid, pageNumber, frame))
 		return frame*pageSize + offset
 	}
 
-	slog.Info(fmt.Sprintf("PID: %d - TLB MISS - Página: %d", pid, pageNumber))
+	slog.Info(fmt.Sprintf("PID: <%d> - TLB MISS - Página: <%d>", pid, pageNumber))
 	frame := RequestMemoryFrame(pid, pageNumber)
 	if frame == -1 {
 		return -1
 	}
 
-	insert_tlb(pid, pageNumber, frame)
-	slog.Info(fmt.Sprintf("PID: %d - OBTENER MARCO - Página: %d - Marco: %d", pid, pageNumber, frame))
+	insertTLB(pid, pageNumber, frame)
+	slog.Info(fmt.Sprintf("PID: <%d> - OBTENER MARCO - Página: <%d> - Marco: <%d>", pid, pageNumber, frame))
 	return frame*pageSize + offset
 }
 
+// searchTLB asume que el lock ya fue tomado
 func searchTLB(pid uint, pagina int) (int, bool) {
-	tlbMutex.Lock()
-	defer tlbMutex.Unlock()
-
 	for i := range tlb {
 		if tlb[i].PID == pid && tlb[i].PageNumber == pagina {
 			if tlbAlgorithm == "LRU" {
@@ -97,10 +96,8 @@ func searchTLB(pid uint, pagina int) (int, bool) {
 	return 0, false
 }
 
-func insert_tlb(pid uint, pagina int, frame int) {
-	tlbMutex.Lock()
-	defer tlbMutex.Unlock()
-
+// insertTLB asume que el lock ya fue tomado
+func insertTLB(pid uint, pagina int, frame int) {
 	entry := models.TLBEntry{
 		PID:         pid,
 		PageNumber:  pagina,
@@ -113,27 +110,22 @@ func insert_tlb(pid uint, pagina int, frame int) {
 		return
 	}
 
-	var victimIndex int
+	victimIndex := 0
 	if tlbAlgorithm == "LRU" {
 		minUsage := tlb[0].LastUsed
-		victimIndex = 0
 		for i, e := range tlb {
 			if e.LastUsed < minUsage {
 				minUsage = e.LastUsed
 				victimIndex = i
 			}
 		}
-	} else { // FIFO
-		victimIndex = 0 // Simple FIFO, siempre reemplaza el más antiguo
+	} else { // FIFO, reemplaza la entrada más antigua (índice 0)
+		victimIndex = 0
 	}
 
-	// Rotar la lista para que el siguiente reemplazo sea el siguiente en la cola FIFO
-	if tlbAlgorithm == "FIFO" {
-		tlb = append(tlb[1:], tlb[0])
-		victimIndex = tlbMaxSize - 1 // El nuevo elemento va al final
-	}
-
-	tlb[victimIndex] = entry
+	// Elimina la víctima y añade la nueva entrada al final para mantener el orden FIFO
+	tlb = append(tlb[:victimIndex], tlb[victimIndex+1:]...)
+	tlb = append(tlb, entry)
 }
 
 func RequestMemoryFrame(pid uint, pageNumber int) int {

@@ -107,7 +107,6 @@ func MoveProcessToStateProtected(pid uint, nuevoEstado models.Estado) (*models.P
 
 	TransitionState(pcbToMove, nuevoEstado)
 
-	// Añadir a la nueva cola
 	var targetQueue *list.ArrayList[*models.PCB]
 	switch nuevoEstado {
 	case models.EstadoNew:
@@ -126,7 +125,7 @@ func MoveProcessToStateProtected(pid uint, nuevoEstado models.Estado) (*models.P
 	case models.EstadoExit:
 		targetQueue = models.QueueExit
 	default:
-		currentQueue.Add(pcbToMove) // Devolver a la cola original en caso de error
+		currentQueue.Add(pcbToMove)
 		return nil, false, fmt.Errorf("estado de destino inválido: %s", nuevoEstado)
 	}
 	targetQueue.Add(pcbToMove)
@@ -136,6 +135,9 @@ func MoveProcessToStateProtected(pid uint, nuevoEstado models.Estado) (*models.P
 // TransitionState actualiza el estado y las métricas de un PCB.
 func TransitionState(pcb *models.PCB, newState models.Estado) {
 	oldState := pcb.EstadoActual
+	if oldState == "" {
+		oldState = "NIL"
+	}
 	if oldState == newState {
 		return
 	}
@@ -180,8 +182,8 @@ func BlockedProcess(pid uint, reason string) {
 		models.QueuesMutex.Unlock()
 		return
 	}
-	if currentQueue != models.QueueExec {
-		slog.Error("Se intentó bloquear un proceso que no estaba en EXEC", "pid", pid, "estado_actual", pcb.EstadoActual)
+	if currentQueue != models.QueueExec && currentQueue != models.QueueReady {
+		slog.Error("Se intentó bloquear un proceso que no estaba en EXEC o READY", "pid", pid, "estado_actual", pcb.EstadoActual)
 		models.QueuesMutex.Unlock()
 		return
 	}
@@ -194,7 +196,7 @@ func BlockedProcess(pid uint, reason string) {
 	go StartSuspensionTimer(pcb)
 }
 
-// AddProcessToQueue es la versión PÚBLICA y segura para añadir un nuevo proceso al sistema.
+// AddProcessToQueue es la versión PÚBLICA y segura para añadir un nuevo proceso al sistema (para debugging).
 func AddProcessToQueue(pid uint, estado models.Estado) (bool, error) {
 	models.QueuesMutex.Lock()
 	defer models.QueuesMutex.Unlock()
@@ -218,7 +220,6 @@ func AddProcessToQueue(pid uint, estado models.Estado) (bool, error) {
 	case models.EstadoReady:
 		AddProcessToReadyProtected(newPCB)
 		return true, nil
-	// ... (otros estados si fueran necesarios al crear)
 	default:
 		return false, fmt.Errorf("estado de creación de PCB inválido: %s", newPCB.EstadoActual)
 	}

@@ -44,7 +44,11 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 // ProcessNextWaitingDevice busca si hay algún proceso esperando por el tipo de dispositivo que se acaba de liberar
 // y, si lo hay, lo manda a ejecutar su IO.
 func ProcessNextWaitingDevice(deviceName string, writer http.ResponseWriter) {
+	// Tomamos el lock para proteger el acceso a la cola de espera
+	models.QueuesMutex.Lock()
 	pidWaiting, found := helpers.GetAndRemoveOnePidForDevice(deviceName)
+	models.QueuesMutex.Unlock()
+
 	if !found {
 		slog.Debug("No hay más procesos esperando por el dispositivo", "device", deviceName)
 		return
@@ -52,16 +56,16 @@ func ProcessNextWaitingDevice(deviceName string, writer http.ResponseWriter) {
 
 	slog.Debug("Se encontró un proceso esperando por el dispositivo", "pid", pidWaiting, "device", deviceName)
 
-	// Busca el PCB del proceso que estaba esperando en BLOCKED
+	// El PCB ya debería estar en BLOCKED, necesitamos encontrarlo para obtener la info de la syscall
 	pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(pidWaiting))
 	if !pcbFound {
 		slog.Error("No se encontró el PCB del proceso que esperaba la IO", "pid", pidWaiting)
 		return
 	}
 
-	// Lo manda a ejecutar la IO (el servicio se encargará de encontrar un dispositivo libre)
-	// Como la lógica viene de una IO que recién terminó, sabemos que hay al menos uno libre.
+	// Lo manda a ejecutar la IO. El servicio se encargará de encontrar un dispositivo libre.
+	// Como esta lógica se dispara cuando una IO termina, sabemos que hay al menos uno libre.
 	services.ExecuteIO(models.PCBExecuteRequest{
-		SyscallRequest: pcb.LastSyscallRequest, // Asumimos que guardamos la request en el PCB
+		SyscallRequest: pcb.LastSyscallRequest,
 	})
 }

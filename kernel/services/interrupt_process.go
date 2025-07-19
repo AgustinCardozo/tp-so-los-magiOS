@@ -10,6 +10,7 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 )
 
+// SendInterruption envía la solicitud de interrupción a una CPU específica.
 func SendInterruption(pid uint, portCpu int, ipCpu string) {
 	slog.Debug("Iniciando pedido de interrupción del proceso", "PID", pid)
 	bodyRequest, err := json.Marshal(pid)
@@ -34,6 +35,7 @@ func SendInterruption(pid uint, portCpu int, ipCpu string) {
 	}
 }
 
+// GetPCBConMayorRafagaRestante busca en la cola de EXEC el proceso con el mayor tiempo de ráfaga restante.
 func GetPCBConMayorRafagaRestante() *models.PCB {
 	models.QueuesMutex.RLock()
 	defer models.QueuesMutex.RUnlock()
@@ -43,14 +45,17 @@ func GetPCBConMayorRafagaRestante() *models.PCB {
 		return nil
 	}
 
+	var maxRafagaRestante float32 = -1
+
 	for i := 0; i < models.QueueExec.Size(); i++ {
 		pcb, err := models.QueueExec.Get(i)
 		if err != nil {
 			continue
 		}
 		rafagaRestante := pcb.RafagaEstimada - pcb.RafagaReal
-		if max == nil || rafagaRestante > (max.RafagaEstimada-max.RafagaReal) {
+		if max == nil || rafagaRestante > maxRafagaRestante {
 			max = pcb
+			maxRafagaRestante = rafagaRestante
 		}
 	}
 	return max

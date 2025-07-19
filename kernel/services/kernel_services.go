@@ -13,7 +13,7 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
 )
 
-// SleepDevice envía la solicitud de IO al dispositivo correspondiente y al recibir la confirmación, bloquea el proceso.
+// SleepDevice envía la solicitud de IO al dispositivo y, si la acepta, bloquea el proceso.
 func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
 	var request = models.DeviceRequest{Pid: pid, SuspensionTime: timeSleep}
 	body, err := json.Marshal(request)
@@ -37,12 +37,12 @@ func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
 		return fmt.Errorf("respuesta no OK del dispositivo IO: %s", response.Status)
 	}
 
-	// La transición a BLOCKED se hace aquí, después de confirmar que el dispositivo aceptó la tarea.
+	// La transición a BLOCKED se hace aquí, DESPUÉS de confirmar que el dispositivo aceptó la tarea.
 	BlockedProcess(pid, fmt.Sprintf("IO en dispositivo %s", device.Name))
 	return nil
 }
 
-// FinishDevice es llamado cuando un dispositivo de IO termina una tarea.
+// FinishDevice es llamado cuando un dispositivo de IO termina. Libera el dispositivo en la lista del Kernel.
 func FinishDevice(port int) (bool, int) {
 	deviceRequested, index, found := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return port == d.Port
@@ -57,7 +57,7 @@ func FinishDevice(port int) (bool, int) {
 
 	if !deviceRequested.IsFree {
 		deviceRequested.IsFree = true
-		deviceRequested.PID = 0 // Limpiamos el PID del proceso que estaba usando
+		deviceRequested.PID = 0 // Limpiamos el PID del proceso que estaba usando.
 		err := models.ConnectedDeviceList.Set(index, deviceRequested)
 		if err != nil {
 			slog.Error("Error al actualizar estado de dispositivo a libre", "error", err)
@@ -82,17 +82,13 @@ func UnblockSyscallBlocked(pid uint) {
 		slog.Debug("Proceso encontrado en BLOCKED para desbloquear", "pid", pid)
 		MoveProcessToStateProtected(pid, models.EstadoReady)
 		NotifyToReady()
-		return
-	}
-
-	if pcb.EstadoActual == models.EstadoSuspendidoBlocked {
+	} else if pcb.EstadoActual == models.EstadoSuspendidoBlocked {
 		slog.Debug("Proceso encontrado en SUSP_BLOCKED para desbloquear", "pid", pid)
 		MoveProcessToStateProtected(pid, models.EstadoSuspendidoReady)
 		NotifyToMediumScheduler()
-		return
+	} else {
+		slog.Warn("Se intentó desbloquear un proceso que no estaba en un estado bloqueado válido", "pid", pid, "estado", pcb.EstadoActual)
 	}
-
-	slog.Warn("Se intentó desbloquear un proceso que no estaba en un estado bloqueado válido", "pid", pid, "estado", pcb.EstadoActual)
 }
 
 // StartSuspensionTimer inicia el contador para una posible suspensión.
@@ -102,9 +98,10 @@ func StartSuspensionTimer(pcb *models.PCB) {
 	models.QueuesMutex.Lock()
 	defer models.QueuesMutex.Unlock()
 
+	// Re-verificamos el estado del proceso ANTES de suspenderlo.
 	pcbActual, _, found := FindPCBInAnyQueueProtected(pcb.PID)
 	if !found {
-		return
+		return // El proceso ya no existe.
 	}
 
 	if pcbActual.EstadoActual == models.EstadoBlocked {

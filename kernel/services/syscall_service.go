@@ -15,9 +15,9 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
 
-// ExecuteSyscall centraliza el manejo de syscalls que no son de I/O directo.
+// ExecuteSyscall centraliza el manejo de syscalls NO bloqueantes.
 func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWriter) {
-	slog.Info(fmt.Sprintf("## %d - Solicitó syscall: %s", syscallRequest.Pid, syscallRequest.Type))
+	slog.Info(fmt.Sprintf("## (%d) Solicitó syscall: %s", syscallRequest.Pid, syscallRequest.Type))
 	switch syscallRequest.Type {
 	case "INIT_PROC":
 		if len(syscallRequest.Values) < 2 {
@@ -49,11 +49,12 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 			server.SendJsonResponse(writer, map[string]interface{}{"action": "continue"})
 		}
 
-	case "EXIT":
+	case "EXIT": // EXIT es manejado por el STS, esta rama no debería ejecutarse desde ahí.
 		EndProcess(syscallRequest.Pid, fmt.Sprintf("Se ejecuta syscall %s", syscallRequest.Type))
 		if writer != nil {
 			server.SendJsonResponse(writer, map[string]interface{}{"action": "exit"})
 		}
+
 	default:
 		slog.Error("Invalid syscall type", slog.String("type", syscallRequest.Type))
 		if writer != nil {
@@ -64,58 +65,61 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 
 // ExecuteIO maneja la lógica de la syscall de I/O.
 func ExecuteIO(result models.PCBExecuteRequest) {
-	models.QueuesMutex.RLock()
+	models.QueuesMutex.Lock() // Bloqueamos para proteger el acceso a las colas y al PCB
 	pcb, _, pcbFound := FindPCBInAnyQueueProtected(result.SyscallRequest.Pid)
-	models.QueuesMutex.RUnlock()
-
 	if !pcbFound {
 		slog.Error("No se encontró el PCB para la syscall de IO", "pid", result.SyscallRequest.Pid)
+		models.QueuesMutex.Unlock()
 		EndProcess(result.SyscallRequest.Pid, "Error interno: PCB no encontrado")
 		return
 	}
+	// Guardamos la request en el PCB por si necesita ser re-ejecutada (si el dispositivo está ocupado)
 	pcb.LastSyscallRequest = result.SyscallRequest
+	models.QueuesMutex.Unlock()
 
 	deviceName := result.SyscallRequest.Values[0]
 
-	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-		return d.Name == deviceName
-	})
+	// Validar que el tipo de dispositivo exista
+	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool { return d.Name == deviceName })
 	if !exists {
-		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", deviceName))
-		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontro al dispositivo %s", deviceName))
+		slog.Error(fmt.Sprintf("No existe el dispositivo %s en el sistema", deviceName))
+		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontró el dispositivo %s", deviceName))
 		return
 	}
 
-	helpers.AddPidForDevice(deviceName, int(result.SyscallRequest.Pid))
-
+	// Buscar un dispositivo libre de ese tipo
 	deviceToUse, index, deviceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return d.Name == deviceName && d.IsFree
 	})
 
 	if !deviceFound {
-		slog.Debug("Dispositivo ocupado, proceso encolado", "device", deviceName, "pid", result.SyscallRequest.Pid)
-		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("Dispositivo %s ocupado", deviceName))
+		slog.Debug("Dispositivo ocupado, proceso encolado en espera", "device", deviceName, "pid", result.SyscallRequest.Pid)
+		models.QueuesMutex.Lock()
+		helpers.AddPidForDevice(deviceName, int(result.SyscallRequest.Pid))
+		models.QueuesMutex.Unlock()
+		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("Espera de dispositivo %s", deviceName))
 		return
 	}
 
+	// Si se encontró un dispositivo libre, marcarlo como ocupado
 	deviceToUse.IsFree = false
 	deviceToUse.PID = result.SyscallRequest.Pid
 	err := models.ConnectedDeviceList.Set(index, deviceToUse)
 	if err != nil {
 		slog.Error("Error al marcar dispositivo como ocupado", "error", err)
-		helpers.RemoveSpecificPidFromDevice(deviceName, int(result.SyscallRequest.Pid))
 		AddProcessToReady(pcb)
 		return
 	}
 
 	sleepTime, _ := strconv.Atoi(result.SyscallRequest.Values[1])
+	// La llamada a SleepDevice es bloqueante hasta que el IO confirma recepción, luego pasa el proceso a BLOCKED.
 	err = SleepDevice(result.SyscallRequest.Pid, sleepTime, deviceToUse)
 	if err != nil {
 		slog.Error("Error en la comunicación con el dispositivo de IO", "error", err)
+		// Si falla la comunicación, liberamos el dispositivo y devolvemos el proceso a READY
 		deviceToUse.IsFree = true
 		deviceToUse.PID = 0
 		models.ConnectedDeviceList.Set(index, deviceToUse)
-		helpers.RemoveSpecificPidFromDevice(deviceName, int(result.SyscallRequest.Pid))
 		AddProcessToReady(pcb)
 	}
 }

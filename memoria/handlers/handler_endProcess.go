@@ -9,21 +9,21 @@ import (
 )
 
 func EndProcessHandler(w http.ResponseWriter, r *http.Request) {
-	//VALIDACION METODO HTTP
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	//Recibe el PID del proceso a finalizar
-	var req uint
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		slog.Error("Invalid request", "error", err)
-		http.Error(w, "Invalid request", http.StatusBadRequest)
+	var pid uint
+	if err := json.NewDecoder(r.Body).Decode(&pid); err != nil {
+		slog.Error("Invalid request en EndProcessHandler", "error", err)
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
 		return
 	}
+	defer r.Body.Close()
 
-	services.ClearMemoryProcess(req)
+	// El servicio ClearMemoryProcess se encarga de la concurrencia y toda la lógica de limpieza.
+	services.ClearMemoryProcess(pid)
 
 	w.WriteHeader(http.StatusOK)
 }

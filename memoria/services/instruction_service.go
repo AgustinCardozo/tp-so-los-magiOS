@@ -3,10 +3,10 @@ package services
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
 )
@@ -17,93 +17,49 @@ var (
 	ErrInvalidRead     = errors.New("lectura invalida")
 )
 
-var WriteToMemoryMock = WriteToMemory //TODO: lo agregue para los test, chequear si es necesario
-
+// GeInstruction obtiene una instrucción específica del mapa cacheado.
 func GeInstruction(pid uint, pc uint) (string, bool, error) {
+	models.GlobalMemoryLock.RLock()
 	instructions, exists := models.InstructionsMap[pid]
-	if !exists || uint32(pc) >= uint32(len(instructions)) {
+	models.GlobalMemoryLock.RUnlock()
+
+	if !exists || pc >= uint(len(instructions)) {
 		return "", false, errors.New("instruction not found")
 	}
+	IncrementMetric(pid, "fetch")
 	instruction := instructions[pc]
 	isLast := pc == uint(len(instructions))-1
 	return instruction, isLast, nil
 }
 
-// Toma de a un archivo a la vez y guarda las instrucciones en un map l
-func GetInstructions(pid uint, path string, instructionsMap map[uint][]string) error {
-	data := ExtractInstructions(path)
-	if data == nil {
-		return fmt.Errorf("no se pudieron cargar las instrucciones desde el archivo")
-	}
-
-	InsertData(pid, instructionsMap, data)
-	return nil
-}
-
-func GetInstructionsByPid(pid uint, path string, instructionsMap map[uint][]string) error {
-	path, err := FindScriptByName(path, fmt.Sprintf("%d", pid))
+// GetInstructionsByName busca un script por nombre, lo lee y lo parsea.
+func GetInstructionsByName(pid uint, scriptName string, instructionsMap map[uint][]string, scriptsPath string) error {
+	path, err := FindScriptByName(scriptsPath, scriptName)
 	if err != nil {
-		slog.Error(fmt.Sprintf("No se encontró archivo para el ID %d: %v", pid, err))
-		return nil
+		return fmt.Errorf("no se encontró archivo para el nombre %s: %w", scriptName, err)
 	}
-	data := ExtractInstructions(path)
-	if data == nil {
-		return fmt.Errorf("no se pudieron cargar las instrucciones desde el archivo")
-	}
-
-	InsertData(pid, instructionsMap, data)
-	return nil
-}
-
-// Abre el archivo especificado por la ruta 'path' y guarda su contenido en un slice de bytes.
-// Retorna el contenido del archivo como un slice de bytes.
-func ExtractInstructions(path string) []byte {
-	// Lee el archivo
-	file, err := os.ReadFile(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		slog.Error(fmt.Sprintf("error: %v", err))
-		return nil
+		return fmt.Errorf("no se pudieron cargar las instrucciones desde el archivo %s: %w", path, err)
 	}
 
-	// Ahora 'file' es un slice de bytes con el contenido del archivo
-	return file
-}
-
-// insertData inserta las instrucciones en la memoria de instrucciones asociadas al PID especificado
-func InsertData(pid uint, instructionsMap map[uint][]string, data []byte) {
-	// Separar las instrucciones por medio de tokens
 	instructions := strings.Split(string(data), "\n")
 	cleaned := make([]string, 0, len(instructions))
 	for _, instr := range instructions {
-		instr = strings.TrimSpace(instr) // elimina \r y espacios sobrantes
-		cleaned = append(cleaned, instr)
-		IncrementMetric(pid, "fetch")
-	}
-	// Insertar las instrucciones en la memoria de instrucciones
-	instructionsMap[pid] = cleaned
-}
-
-func FindScriptByID(dir string, pid string) (string, error) {
-	files, err := os.ReadDir(dir)
-	if err != nil {
-		return "", err
-	}
-
-	for _, file := range files {
-		if !file.IsDir() && strings.HasSuffix(file.Name(), pid) {
-			return filepath.Join(dir, file.Name()), nil
+		instr = strings.TrimSpace(instr)
+		if instr != "" { // Evitar instrucciones vacías
+			cleaned = append(cleaned, instr)
 		}
 	}
-	return "", fmt.Errorf("no se encontró archivo con ID %s no encontrado", pid)
+	instructionsMap[pid] = cleaned
+	return nil
 }
 
-// Busca un archivo por nombre exacto en el directorio dado
 func FindScriptByName(dir string, scriptName string) (string, error) {
 	files, err := os.ReadDir(dir)
 	if err != nil {
 		return "", err
 	}
-
 	for _, file := range files {
 		if !file.IsDir() && file.Name() == scriptName {
 			return filepath.Join(dir, file.Name()), nil
@@ -112,106 +68,91 @@ func FindScriptByName(dir string, scriptName string) (string, error) {
 	return "", fmt.Errorf("no se encontró archivo con nombre %s", scriptName)
 }
 
-// Modifico GetInstructions para buscar por nombre en scripts_path
-func GetInstructionsByName(pid uint, scriptName string, instructionsMap map[uint][]string, scriptsPath string) error {
-	path, err := FindScriptByName(scriptsPath, scriptName)
-	if err != nil {
-		slog.Error(fmt.Sprintf("No se encontró archivo para el nombre %s: %v", scriptName, err))
-		return err
-	}
-	data := ExtractInstructions(path)
-	if data == nil {
-		return fmt.Errorf("no se pudieron cargar las instrucciones desde el archivo")
-	}
-
-	InsertData(pid, instructionsMap, data)
-	return nil
-}
-
+// Read realiza una lectura en una dirección física de UserMemory.
 func Read(pid uint, physicalAddress int, size int) ([]byte, error) {
-	ProcessTableLock.RLock()
-	_, ok := models.ProcessTable[pid]
-	ProcessTableLock.RUnlock()
-	if !ok {
+	time.Sleep(time.Duration(models.MemoryConfig.MemoryDelay) * time.Millisecond)
+
+	models.GlobalMemoryLock.Lock() // Usamos Lock porque vamos a modificar el bit de uso
+	defer models.GlobalMemoryLock.Unlock()
+
+	if _, ok := models.ProcessTable[pid]; !ok {
 		return nil, ErrProcessNotFound
 	}
-	slog.Debug(fmt.Sprintf("PID: %d - Dirección física solicitada: %d - Tamaño: %d\n", pid, physicalAddress, size))
-
 	if size <= 0 {
 		return nil, ErrInvalidRead
 	}
-
-	data, _ := readFromMemory(physicalAddress, size)
-
-	UpdatePageBit(pid, physicalAddress, "use")
-	IncrementMetric(pid, "reads")
-	return data, nil
-}
-
-func readFromMemory(physicalAddress int, size int) ([]byte, error) {
 	if physicalAddress < 0 || physicalAddress+size > len(models.UserMemory) {
 		return nil, ErrMemoryViolation
 	}
-	// Copio la porción de memoria solicitada
+
 	data := make([]byte, size)
 	copy(data, models.UserMemory[physicalAddress:physicalAddress+size])
+
+	updatePageBit(pid, physicalAddress, "use")
+	IncrementMetric(pid, "reads")
 
 	return data, nil
 }
 
+// WriteToMemory realiza una escritura en una dirección física de UserMemory.
 func WriteToMemory(pid uint, physicalAddress int, data []byte) error {
-	ProcessTableLock.RLock()
-	_, ok := models.ProcessTable[pid]
-	ProcessTableLock.RUnlock()
+	time.Sleep(time.Duration(models.MemoryConfig.MemoryDelay) * time.Millisecond)
 
-	//slog.Debug("Procesos activos", "ProcessTable", models.ProcessTable)
-	//slog.Debug(fmt.Sprintf("WriteToMemory solicitado - PID: %d - Dirección física: %d - Bytes: %d", pid, physicalAddress, len(data)))
-	if !ok {
-		return fmt.Errorf("proceso %d no encontrado", pid)
+	models.GlobalMemoryLock.Lock()
+	defer models.GlobalMemoryLock.Unlock()
+
+	if _, ok := models.ProcessTable[pid]; !ok {
+		return ErrProcessNotFound
 	}
-
-	memoryLock.Lock()
-	defer memoryLock.Unlock()
-
-	// Validación límites de memoria
 	if physicalAddress < 0 || physicalAddress+len(data) > len(models.UserMemory) {
-		return fmt.Errorf("violación de memoria física en dirección %d", physicalAddress)
+		return ErrMemoryViolation
 	}
 
-	// Escribir en memoria física
-	copy(models.UserMemory[physicalAddress:physicalAddress+len(data)], data)
-	//copy(models.UserMemory[physicalAddress:], data)
-	UpdatePageBit(pid, physicalAddress, "use")
-	UpdatePageBit(pid, physicalAddress, "modified")
+	copy(models.UserMemory[physicalAddress:], data)
+
+	updatePageBit(pid, physicalAddress, "use")
+	updatePageBit(pid, physicalAddress, "modified")
 	IncrementMetric(pid, "writes")
 
-	slog.Debug(fmt.Sprintf("WriteToMemory - PID: %d - Dir: %d - Bytes: %d", pid, physicalAddress, len(data)))
 	return nil
 }
 
-func UpdatePageBit(pid uint, physicalAddress int, bit string) {
+// updatePageBit (interno, sin lock) actualiza los bits de una entrada de página.
+func updatePageBit(pid uint, physicalAddress int, bit string) {
 	pageNumber := physicalAddress / models.MemoryConfig.PageSize
-	entry, err := FindPageEntry(pid, models.PageTables[pid], pageNumber)
-	if err != nil {
-		slog.Warn(fmt.Sprintf("No se pudo actualizar bit '%s' para PID %d, página %d: %v", bit, pid, pageNumber, err))
+
+	// No necesitamos llamar a FindPageEntry que aplica retardos, podemos navegar manualmente.
+	root := models.PageTables[pid]
+	if root == nil {
 		return
 	}
-
-	switch bit {
-	case "presence_on":
-		entry.Presence = true
-	case "presence_off":
-		entry.Presence = false
-	case "use":
-		entry.Use = true
-	case "modified":
-		entry.Modified = true
-	default:
-		slog.Warn(fmt.Sprintf("El bit es desconocido: %s", bit))
+	indices := getPageIndices(pageNumber, models.MemoryConfig.NumberOfLevels, models.MemoryConfig.EntriesPerPage)
+	current := root
+	for i := 0; i < len(indices); i++ {
+		next, exists := current.SubTables[indices[i]]
+		if !exists {
+			return
+		}
+		if next.IsLeaf {
+			if next.Entry != nil {
+				switch bit {
+				case "use":
+					next.Entry.Use = true
+				case "modified":
+					next.Entry.Modified = true
+				}
+			}
+			return
+		}
+		current = next
 	}
 }
 
+// IncrementMetric actualiza las métricas de un proceso de forma segura.
 func IncrementMetric(pid uint, metric string) {
+	models.GlobalMemoryLock.Lock()
+	defer models.GlobalMemoryLock.Unlock()
+
 	if m, ok := models.ProcessMetrics[pid]; ok {
 		switch metric {
 		case "reads":
@@ -226,8 +167,6 @@ func IncrementMetric(pid uint, metric string) {
 			m.PageTableAccesses++
 		case "fetch":
 			m.InstructionFetches++
-		default:
-			slog.Warn(fmt.Sprintf("Métrica desconocida: %s", metric))
 		}
 	}
 }
