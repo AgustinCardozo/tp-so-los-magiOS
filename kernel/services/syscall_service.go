@@ -15,16 +15,12 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
 
-// ExecuteSyscall centraliza el manejo de syscalls NO bloqueantes.
 func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWriter) {
 	slog.Info(fmt.Sprintf("## (%d) Solicitó syscall: %s", syscallRequest.Pid, syscallRequest.Type))
 	switch syscallRequest.Type {
 	case "INIT_PROC":
 		if len(syscallRequest.Values) < 2 {
 			slog.Error("INIT_PROC necesita 2 parametros: path y tamaño")
-			if writer != nil {
-				http.Error(writer, "Parametros insuficientes", http.StatusBadRequest)
-			}
 			return
 		}
 		parentPID := syscallRequest.Pid
@@ -32,78 +28,57 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 		processSize, err := strconv.Atoi(syscallRequest.Values[1])
 		if err != nil {
 			slog.Error("Tamaño de proceso inválido", "valor", syscallRequest.Values[1])
-			if writer != nil {
-				http.Error(writer, "Tamaño de proceso inválido", http.StatusBadRequest)
-			}
 			return
 		}
 		additionalArgs := []string{fmt.Sprintf("%d", parentPID)}
-		_, err = InitProcess(pseudocodeFile, processSize, additionalArgs)
-		if err != nil {
-			if writer != nil {
-				http.Error(writer, err.Error(), http.StatusInternalServerError)
-			}
-			return
-		}
+		InitProcess(pseudocodeFile, processSize, additionalArgs)
 		if writer != nil {
 			server.SendJsonResponse(writer, map[string]interface{}{"action": "continue"})
 		}
-
-	case "EXIT": // EXIT es manejado por el STS, esta rama no debería ejecutarse desde ahí.
+	case "EXIT":
 		EndProcess(syscallRequest.Pid, fmt.Sprintf("Se ejecuta syscall %s", syscallRequest.Type))
 		if writer != nil {
 			server.SendJsonResponse(writer, map[string]interface{}{"action": "exit"})
 		}
-
 	default:
 		slog.Error("Invalid syscall type", slog.String("type", syscallRequest.Type))
-		if writer != nil {
-			http.Error(writer, fmt.Sprintf("Tipo de syscall inválido: %s", syscallRequest.Type), http.StatusBadRequest)
-		}
 	}
 }
 
-// ExecuteIO maneja la lógica de la syscall de I/O.
-func ExecuteIO(result models.PCBExecuteRequest) {
-	models.QueuesMutex.Lock() // Bloqueamos para proteger el acceso a las colas y al PCB
-	pcb, _, pcbFound := FindPCBInAnyQueueProtected(result.SyscallRequest.Pid)
+func ExecuteIO(syscallRequest models.SyscallRequest) {
+	models.QueuesMutex.Lock()
+	pcb, _, pcbFound := FindPCBInAnyQueueProtected(syscallRequest.Pid)
 	if !pcbFound {
-		slog.Error("No se encontró el PCB para la syscall de IO", "pid", result.SyscallRequest.Pid)
+		slog.Error("No se encontró el PCB para la syscall de IO", "pid", syscallRequest.Pid)
 		models.QueuesMutex.Unlock()
-		EndProcess(result.SyscallRequest.Pid, "Error interno: PCB no encontrado")
+		EndProcess(syscallRequest.Pid, "Error interno: PCB no encontrado")
 		return
 	}
-	// Guardamos la request en el PCB por si necesita ser re-ejecutada (si el dispositivo está ocupado)
-	pcb.LastSyscallRequest = result.SyscallRequest
+	pcb.LastSyscallRequest = syscallRequest
 	models.QueuesMutex.Unlock()
 
-	deviceName := result.SyscallRequest.Values[0]
+	deviceName := syscallRequest.Values[0]
 
-	// Validar que el tipo de dispositivo exista
 	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool { return d.Name == deviceName })
 	if !exists {
-		slog.Error(fmt.Sprintf("No existe el dispositivo %s en el sistema", deviceName))
-		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontró el dispositivo %s", deviceName))
+		slog.Error(fmt.Sprintf("No existe el dispositivo %s", deviceName))
+		EndProcess(syscallRequest.Pid, fmt.Sprintf("No se encontró el dispositivo %s", deviceName))
 		return
 	}
 
-	// Buscar un dispositivo libre de ese tipo
 	deviceToUse, index, deviceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return d.Name == deviceName && d.IsFree
 	})
 
 	if !deviceFound {
-		slog.Debug("Dispositivo ocupado, proceso encolado en espera", "device", deviceName, "pid", result.SyscallRequest.Pid)
-		models.QueuesMutex.Lock()
-		helpers.AddPidForDevice(deviceName, int(result.SyscallRequest.Pid))
-		models.QueuesMutex.Unlock()
-		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("Espera de dispositivo %s", deviceName))
+		slog.Debug("Dispositivo ocupado, proceso encolado", "device", deviceName, "pid", syscallRequest.Pid)
+		helpers.AddPidForDevice(deviceName, int(syscallRequest.Pid))
+		BlockedProcess(syscallRequest.Pid, fmt.Sprintf("Espera de dispositivo %s", deviceName))
 		return
 	}
 
-	// Si se encontró un dispositivo libre, marcarlo como ocupado
 	deviceToUse.IsFree = false
-	deviceToUse.PID = result.SyscallRequest.Pid
+	deviceToUse.PID = syscallRequest.Pid
 	err := models.ConnectedDeviceList.Set(index, deviceToUse)
 	if err != nil {
 		slog.Error("Error al marcar dispositivo como ocupado", "error", err)
@@ -111,12 +86,10 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 		return
 	}
 
-	sleepTime, _ := strconv.Atoi(result.SyscallRequest.Values[1])
-	// La llamada a SleepDevice es bloqueante hasta que el IO confirma recepción, luego pasa el proceso a BLOCKED.
-	err = SleepDevice(result.SyscallRequest.Pid, sleepTime, deviceToUse)
+	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
+	err = SleepDevice(syscallRequest.Pid, sleepTime, deviceToUse)
 	if err != nil {
 		slog.Error("Error en la comunicación con el dispositivo de IO", "error", err)
-		// Si falla la comunicación, liberamos el dispositivo y devolvemos el proceso a READY
 		deviceToUse.IsFree = true
 		deviceToUse.PID = 0
 		models.ConnectedDeviceList.Set(index, deviceToUse)
@@ -124,12 +97,10 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 	}
 }
 
-// ExecuteDUMP maneja la lógica de la syscall DUMP_MEMORY.
-func ExecuteDUMP(result models.PCBExecuteRequest) {
+func ExecuteDUMP(syscallRequest models.SyscallRequest) {
 	models.QueuesMutex.RLock()
-	pcb, _, exists := FindPCBInAnyQueueProtected(result.SyscallRequest.Pid)
+	pcb, _, exists := FindPCBInAnyQueueProtected(syscallRequest.Pid)
 	models.QueuesMutex.RUnlock()
-
 	if !exists {
 		slog.Warn("Proceso para DUMP no encontrado")
 		return
@@ -137,7 +108,6 @@ func ExecuteDUMP(result models.PCBExecuteRequest) {
 	DumpServices(uint(pcb.PID), pcb.Size)
 }
 
-// DumpServices es la implementación de la syscall DUMP_MEMORY.
 func DumpServices(pid uint, size int) {
 	var request = memoriaModel.DumpMemoryRequest{Pid: pid, Size: size}
 	body, err := json.Marshal(request)
@@ -155,6 +125,5 @@ func DumpServices(pid uint, size int) {
 		return
 	}
 	defer response.Body.Close()
-
 	UnblockSyscallBlocked(pid)
 }

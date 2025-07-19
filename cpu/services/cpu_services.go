@@ -24,20 +24,18 @@ func Fetch(request kernelModel.PCBExecuteRequest, cpuConfig *models.Config) memo
 	var instructionResponse memoriaModel.InstructionResponse
 	if err != nil || response.StatusCode != http.StatusOK {
 		slog.Error(fmt.Sprintf("error en fetch de instrucción: %v", err))
-		return instructionResponse // Devuelve una respuesta vacía
+		return instructionResponse
 	}
 	defer response.Body.Close()
 
 	responseBody, _ := io.ReadAll(response.Body)
 	json.Unmarshal(responseBody, &instructionResponse)
-
 	return instructionResponse
 }
 
-func DecodeAndExecute(pid uint, instruction string, cpuConfig *models.Config, isFinished *bool, isBlocked *bool, isSyscall *bool, syscallRequest *kernelModel.SyscallRequest) {
-	parts := strings.Fields(instruction) // Usa Fields para manejar múltiples espacios
+func DecodeAndExecute(pid uint, instruction string, cpuConfig *models.Config, isFinished *bool, isBlocked *bool, isSyscall *bool, syscallData *models.SyscallData) {
+	parts := strings.Fields(instruction)
 	if len(parts) == 0 {
-		slog.Warn("Instrucción vacía recibida")
 		increase_PC()
 		return
 	}
@@ -56,15 +54,15 @@ func DecodeAndExecute(pid uint, instruction string, cpuConfig *models.Config, is
 	case "GOTO":
 		ExecuteGoto(args)
 	case "INIT_PROC", "EXIT", "IO", "DUMP_MEMORY":
-		*syscallRequest = kernelModel.SyscallRequest{Pid: pid, Type: command, Values: args}
+		*syscallData = models.SyscallData{Type: command, Values: args}
 		*isSyscall = true
 		if command == "IO" || command == "DUMP_MEMORY" {
 			*isBlocked = true
-		}
-		if command == "EXIT" {
+		} else if command == "EXIT" {
 			*isFinished = true
+		} else { // INIT_PROC es no bloqueante
+			increase_PC()
 		}
-		// Para syscalls, el PC no se incrementa aquí; se devuelve al Kernel el PC actual.
 	default:
 		slog.Error(fmt.Sprintf("Instrucción desconocida: %s", command))
 		increase_PC()
@@ -86,26 +84,22 @@ func ExecuteWrite(pid uint, args []string) {
 
 	physicalAddress := TranslateAddress(pid, logicalAddress)
 	if physicalAddress == -1 {
-		slog.Warn("Violación de memoria en WRITE, no se puede continuar", "pid", pid, "addr", logicalAddress)
+		slog.Warn("Violación de memoria en WRITE", "pid", pid, "addr", logicalAddress)
 		return
 	}
 
-	pageNumber := logicalAddress / models.MemConfig.PageSize
-	offset := logicalAddress % models.MemConfig.PageSize
-
 	if IsEnabled() {
-		// 1. Obtener página de la caché (o de memoria si hay miss)
+		pageNumber := logicalAddress / models.MemConfig.PageSize
+		offset := logicalAddress % models.MemConfig.PageSize
 		content, found := Cache.Get(pid, pageNumber)
 		if !found {
 			content = getPageFromMemory(pid, pageNumber)
 			if content == nil {
 				return
-			} // Error
+			}
 			frame := physicalAddress / models.MemConfig.PageSize
 			Cache.Put(pid, pageNumber, frame, content)
 		}
-
-		// 2. Modificar la página en caché
 		Cache.Mutex.Lock()
 		key := getEntryKey(pid, pageNumber)
 		idx, _ := Cache.PageMap[key]
@@ -115,13 +109,8 @@ func ExecuteWrite(pid uint, args []string) {
 		entry.UseBit = true
 		Cache.Mutex.Unlock()
 		slog.Info(fmt.Sprintf("PID: <%d> Acción: <ESCRIBIR> - Dirección Física: <%d> - Valor: <%s>", pid, physicalAddress, value))
-
-	} else { // Caché deshabilitada
-		writeReq := models.WriteRequest{
-			Pid:             pid,
-			PhysicalAddress: physicalAddress,
-			Data:            []byte(value),
-		}
+	} else {
+		writeReq := models.WriteRequest{Pid: pid, PhysicalAddress: physicalAddress, Data: []byte(value)}
 		body, _ := json.Marshal(writeReq)
 		client.DoRequest(models.CpuConfig.PortMemory, models.CpuConfig.IpMemory, "POST", "memoria/write", body)
 		slog.Info(fmt.Sprintf("PID: <%d> Acción: <ESCRIBIR> - Dirección Física: <%d> - Valor: <%s>", pid, physicalAddress, string(writeReq.Data)))
@@ -143,15 +132,14 @@ func ExecuteRead(pid uint, args []string) {
 
 	physicalAddress := TranslateAddress(pid, logicalAddress)
 	if physicalAddress == -1 {
-		slog.Warn("Violación de memoria en READ, no se puede continuar", "pid", pid, "addr", logicalAddress)
+		slog.Warn("Violación de memoria en READ", "pid", pid, "addr", logicalAddress)
 		return
 	}
 
-	pageNumber := logicalAddress / models.MemConfig.PageSize
-	offset := logicalAddress % models.MemConfig.PageSize
-
 	var data []byte
 	if IsEnabled() {
+		pageNumber := logicalAddress / models.MemConfig.PageSize
+		offset := logicalAddress % models.MemConfig.PageSize
 		content, found := Cache.Get(pid, pageNumber)
 		if !found {
 			content = getPageFromMemory(pid, pageNumber)
@@ -206,14 +194,12 @@ func getPageFromMemory(pid uint, pageNumber int) []byte {
 		slog.Error("Error serializando PageRequest", "error", err)
 		return nil
 	}
-
 	resp, err := client.DoRequest(models.CpuConfig.PortMemory, models.CpuConfig.IpMemory, "POST", "memoria/leerPagina", body)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		slog.Error("Error solicitando página completa a memoria", "error", err)
 		return nil
 	}
 	defer resp.Body.Close()
-
 	var res struct {
 		Content []byte `json:"content"`
 	}

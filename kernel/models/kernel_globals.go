@@ -4,11 +4,66 @@ import (
 	"sync"
 	"time"
 
-	cpuModels "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/list"
+	cpuModels "github.comcom/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 )
+
+// --- Estructuras movidas desde 'helpers' para romper el ciclo de dependencia ---
+
+// CpuInfo es la representación interna de una CPU para el Kernel.
+type CpuInfo struct {
+	Port         int
+	Ip           string
+	Id           int
+	IsFree       bool
+	PIDExecuting uint
+}
+
+// CpuMap es un mapa seguro para la concurrencia que almacena las CPUs conectadas.
+type CpuMap struct {
+	mx sync.Mutex
+	M  map[string]*CpuInfo
+}
+
+func (sMap *CpuMap) Set(key string, value *CpuInfo) {
+	sMap.mx.Lock()
+	sMap.M[key] = value
+	sMap.mx.Unlock()
+}
+
+func (sMap *CpuMap) GetFirstFree() (*CpuInfo, bool) {
+	sMap.mx.Lock()
+	defer sMap.mx.Unlock()
+	for _, cpu := range sMap.M {
+		if cpu.IsFree {
+			cpu.IsFree = false
+			return cpu, true
+		}
+	}
+	return nil, false
+}
+
+func (sMap *CpuMap) MarkAsFree(id string) {
+	sMap.mx.Lock()
+	defer sMap.mx.Unlock()
+	if cpu, ok := sMap.M[id]; ok {
+		cpu.IsFree = true
+	}
+}
+
+func (cpuMap *CpuMap) GetCPUByPid(pid uint) *CpuInfo {
+	cpuMap.mx.Lock()
+	defer cpuMap.mx.Unlock()
+	for _, cpu := range cpuMap.M {
+		if cpu.PIDExecuting == pid {
+			return cpu
+		}
+	}
+	return nil
+}
+
+// --- Resto de las definiciones de los modelos ---
 
 type Config struct {
 	IpMemory           string  `json:"ip_memory"`
@@ -24,6 +79,8 @@ type Config struct {
 }
 
 var KernelConfig *Config
+var ConnectedDeviceList list.ArrayList[models.Device]
+var ConnectedCpuMap = CpuMap{M: make(map[string]*CpuInfo)}
 
 type DeviceRequest struct {
 	Pid            uint
@@ -35,11 +92,6 @@ type SyscallRequest struct {
 	Type   string
 	Values []string
 }
-
-var ConnectedDevicesMap = helpers.DeviceMap{M: make(map[string]models.Device)} //TODO: borrar despues
-var ConnectedDeviceList list.ArrayList[models.Device]
-
-var ConnectedCpuMap = helpers.CpuMap{M: make(map[string]*cpuModels.CpuN)}
 
 type Estado string
 
@@ -54,19 +106,19 @@ const (
 )
 
 type PCB struct {
-	PID                uint                     // Identificador único del proceso
-	ParentPID          int                      // Identificador del proceso padre
-	PC                 int                      // Program Counter
-	ME                 map[Estado]int           // Métricas de Estado: cuántas veces pasó por cada estado
-	MT                 map[Estado]time.Duration // Métricas de Tiempo por Estado
-	EstadoActual       Estado                   // Para saber en qué estado está actualmente
-	UltimoCambio       time.Time                // Para medir el tiempo que pasa en cada estado
+	PID                uint
+	ParentPID          int
+	PC                 int
+	ME                 map[Estado]int
+	MT                 map[Estado]time.Duration
+	EstadoActual       Estado
+	UltimoCambio       time.Time
 	PseudocodePath     string
-	RafagaReal         float32        // Duración real de la rafaga actual
-	Size               int            // Tamaño del proceso en memoria
-	RafagaEstimada     float32        // Estimación de la próxima rafaga
-	LastSyscallRequest SyscallRequest // Campo agregado para guardar la última syscall
-	Mutex              sync.Mutex     // Mutex para proteger concurrencia
+	RafagaReal         float32
+	Size               int
+	RafagaEstimada     float32
+	LastSyscallRequest SyscallRequest
+	Mutex              sync.Mutex
 }
 
 type MemoryRequest struct {
@@ -86,7 +138,7 @@ type PCBExecuteRequest struct {
 	PID            uint
 	PC             int
 	StatusCodePCB  StatusCodePCB
-	SyscallRequest SyscallRequest
+	SyscallRequest cpuModels.SyscallData
 }
 
 type StatusCodePCB int
@@ -97,12 +149,6 @@ const (
 	NeedInterrupt      StatusCodePCB = 102
 	NeedExecuteSyscall StatusCodePCB = 103
 )
-
-type Device struct {
-	Name string `json:"name"`
-	Ip   string `json:"ip"`
-	Port int    `json:"port"`
-}
 
 type ProcessResponse struct {
 	Pid          uint   `json:"pid"`
@@ -117,6 +163,4 @@ type ProcessRequest struct {
 var NotifyReady = make(chan int, 1)
 var NotifyLongScheduler = make(chan int, 1)
 var NotifyMediumScheduler = make(chan int, 1)
-
-// ########## CORREGIDO: Cambiado a RWMutex para permitir lecturas concurrentes ##########
 var QueuesMutex sync.RWMutex

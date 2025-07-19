@@ -9,60 +9,51 @@ import (
 	"strconv"
 	"time"
 
-	cpuModels "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 )
 
-// StartShortTermScheduler inicia el bucle principal del STS.
 func StartShortTermScheduler() {
 	for {
-		<-models.NotifyReady // Espera una notificación para empezar a planificar.
+		<-models.NotifyReady
 		slog.Debug("Planificador de Corto Plazo notificado")
 		SelectToExecute()
 	}
 }
 
-// SelectToExecute busca CPUs libres y procesos en READY para asignarles trabajo.
 func SelectToExecute() {
 	for {
 		cpu, ok := models.ConnectedCpuMap.GetFirstFree()
 		if !ok {
-			slog.Debug("No hay CPUs libres. El planificador de corto plazo espera.")
-			return // Si no hay CPUs libres, sale y espera una nueva notificación.
+			return
 		}
 
 		models.QueuesMutex.Lock()
 		if models.QueueReady.Size() == 0 {
-			models.ConnectedCpuMap.MarkAsFree(strconv.Itoa(cpu.Id)) // Devuelve la CPU al pool.
+			models.ConnectedCpuMap.MarkAsFree(strconv.Itoa(cpu.Id))
 			models.QueuesMutex.Unlock()
-			slog.Debug("No hay procesos en READY. El planificador de corto plazo espera.")
-			return // Si no hay procesos en READY, sale.
+			return
 		}
-
 		pcb, _ := models.QueueReady.Dequeue()
 		MoveProcessToStateProtected(pcb.PID, models.EstadoExecuting)
 		models.QueuesMutex.Unlock()
 
 		cpu.PIDExecuting = pcb.PID
 		models.ConnectedCpuMap.Set(strconv.Itoa(cpu.Id), cpu)
-
-		// Lanza la ejecución en una goroutine para no bloquear el planificador.
 		go runProcessInCPU(pcb, *cpu)
 	}
 }
 
-// runProcessInCPU gestiona la ejecución de un PCB en una CPU y maneja el resultado.
-func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN) {
+func runProcessInCPU(pcb *models.PCB, cpu helpers.CpuInfo) {
 	CPUID := strconv.Itoa(cpu.Id)
-	// defer se asegura de que la CPU siempre se libere, pase lo que pase.
 	defer func() {
 		models.ConnectedCpuMap.MarkAsFree(CPUID)
 		slog.Debug("CPU liberada", "cpu_id", CPUID)
-		NotifyToReady() // Notifica por si quedó otro proceso en READY.
+		NotifyToReady()
 	}()
 
 	inicioEjecucion := time.Now()
-	result := ExecuteProcess(pcb, cpu) // Llamada bloqueante a la CPU.
+	result := ExecuteProcess(pcb, cpu)
 	tiempoEjecutado := time.Since(inicioEjecucion)
 
 	models.QueuesMutex.Lock()
@@ -70,92 +61,78 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN) {
 
 	currentPCB, _, found := FindPCBInAnyQueueProtected(pcb.PID)
 	if !found || currentPCB.EstadoActual != models.EstadoExecuting {
-		slog.Warn("Proceso ya no se encontraba en EXEC al finalizar ráfaga. Posible interrupción o syscall.", "pid", pcb.PID)
-		return // El estado ya fue cambiado por otra rutina (ej. syscall), no hacer nada más.
+		slog.Warn("Proceso ya no se encontraba en EXEC al finalizar ráfaga.", "pid", pcb.PID)
+		return
 	}
 
-	// Actualizar el PCB con el resultado de la ejecución.
 	currentPCB.PC = result.PC
-	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
+	if models.KernelConfig.SchedulerAlgorithm != "FIFO" {
 		currentPCB.RafagaReal += float32(tiempoEjecutado.Milliseconds())
-		// Recalcular estimación para la próxima ráfaga.
 		currentPCB.RafagaEstimada = models.KernelConfig.Alpha*currentPCB.RafagaReal + (1-models.KernelConfig.Alpha)*currentPCB.RafagaEstimada
 	}
 
-	// Manejar el motivo de la devolución de la CPU.
 	switch result.StatusCodePCB {
 	case models.NeedFinish:
 		MoveProcessToStateProtected(currentPCB.PID, models.EstadoExit)
-		StartLongTermScheduler() // Notificar al LTS que hay un proceso para finalizar.
+		StartLongTermScheduler()
 	case models.NeedReplan, models.NeedInterrupt:
 		slog.Info(fmt.Sprintf("## (%d) - Desalojado, pasando a READY", currentPCB.PID))
 		MoveProcessToStateProtected(currentPCB.PID, models.EstadoReady)
 	case models.NeedExecuteSyscall:
-		// La syscall ya cambió el estado del proceso a BLOCKED, aquí no se hace nada más.
-		// El servicio de la syscall se encargó de todo.
-		slog.Debug("Proceso devuelto por SYSCALL, ya fue manejado.", "pid", currentPCB.PID, "syscall", result.SyscallRequest.Type)
+		kernelSyscall := models.SyscallRequest{
+			Pid:    currentPCB.PID,
+			Type:   result.SyscallRequest.Type,
+			Values: result.SyscallRequest.Values,
+		}
+
+		isBlocking := kernelSyscall.Type == "IO" || kernelSyscall.Type == "DUMP_MEMORY"
+		if isBlocking {
+			if kernelSyscall.Type == "IO" {
+				ExecuteIO(kernelSyscall)
+			} else {
+				ExecuteDUMP(kernelSyscall)
+			}
+		} else {
+			ExecuteSyscall(kernelSyscall, nil)
+			slog.Debug("Syscall no bloqueante ejecutada, moviendo proceso a READY", "pid", currentPCB.PID)
+			MoveProcessToStateProtected(currentPCB.PID, models.EstadoReady)
+		}
 	}
 }
 
-// ExecuteProcess envía el PCB a la CPU y espera su devolución.
-func ExecuteProcess(pcb *models.PCB, cpu cpuModels.CpuN) models.PCBExecuteRequest {
-	var pcbExecute models.PCBExecuteRequest
-	pcbExecute.PID = pcb.PID
-	pcbExecute.PC = pcb.PC
-
-	bodyRequest, err := json.Marshal(pcbExecute)
+func ExecuteProcess(pcb *models.PCB, cpu helpers.CpuInfo) models.PCBExecuteRequest {
+	var pcbRequest = struct {
+		PID uint
+		PC  int
+	}{PID: pcb.PID, PC: pcb.PC}
+	bodyRequest, err := json.Marshal(pcbRequest)
 	if err != nil {
 		slog.Error("Error al serializar PCB para CPU", "error", err)
-		return models.PCBExecuteRequest{StatusCodePCB: models.NeedReplan}
+		return models.PCBExecuteRequest{PID: pcb.PID, PC: pcb.PC, StatusCodePCB: models.NeedReplan}
 	}
-
 	url := fmt.Sprintf("http://%s:%d/cpu/exec", cpu.Ip, cpu.Port)
 	resp, err := http.Post(url, "application/json", bytes.NewBuffer(bodyRequest))
 	if err != nil {
-		slog.Error("Error enviando el PCB a CPU", "cpu_id", cpu.Id, "err", err)
-		// Si la CPU se cayó, el proceso debe volver a READY para ser replanificado.
+		slog.Error("Error enviando el PCB a CPU, devolviendo a READY", "cpu_id", cpu.Id, "err", err)
 		AddProcessToReady(pcb)
-		return models.PCBExecuteRequest{StatusCodePCB: models.NeedReplan}
+		return models.PCBExecuteRequest{PID: pcb.PID, StatusCodePCB: models.NeedReplan}
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
-		slog.Error("Respuesta inesperada de CPU", "status", resp.StatusCode)
-		AddProcessToReady(pcb) // Si la CPU da un error, el proceso vuelve a READY.
-		return models.PCBExecuteRequest{StatusCodePCB: models.NeedReplan}
+	var pcbResponse models.PCBExecuteRequest
+	if err := json.NewDecoder(resp.Body).Decode(&pcbResponse); err != nil {
+		slog.Error("Error al decodificar respuesta de CPU, devolviendo a READY", "error", err)
+		AddProcessToReady(pcb)
 	}
-
-	err = json.NewDecoder(resp.Body).Decode(&pcbExecute)
-	if err != nil {
-		slog.Error("Error al decodificar respuesta de CPU", "error", err)
-		AddProcessToReady(pcb) // Si la respuesta es corrupta, el proceso vuelve a READY.
-		return models.PCBExecuteRequest{StatusCodePCB: models.NeedReplan}
-	}
-
-	// Manejo de Syscalls bloqueantes
-	if pcbExecute.StatusCodePCB == models.NeedExecuteSyscall {
-		if pcbExecute.SyscallRequest.Type == "IO" {
-			ExecuteIO(pcbExecute)
-		} else if pcbExecute.SyscallRequest.Type == "DUMP_MEMORY" {
-			ExecuteDUMP(pcbExecute)
-		} else {
-			// Syscalls no bloqueantes (INIT_PROC, etc.) se manejan acá
-			ExecuteSyscall(pcbExecute.SyscallRequest, nil)
-		}
-	}
-
-	return pcbExecute
+	return pcbResponse
 }
 
-// AddProcessToReady es una función pública y segura para añadir un PCB a la cola READY.
 func AddProcessToReady(pcb *models.PCB) {
 	models.QueuesMutex.Lock()
 	defer models.QueuesMutex.Unlock()
 	MoveProcessToStateProtected(pcb.PID, models.EstadoReady)
 }
 
-// AddProcessToReadyProtected es la versión interna que asume que el lock ya está tomado.
-// Se encarga de insertar el PCB de forma ordenada según el algoritmo.
 func AddProcessToReadyProtected(pcb *models.PCB) {
 	switch models.KernelConfig.SchedulerAlgorithm {
 	case "FIFO":
@@ -173,7 +150,6 @@ func AddProcessToReadyProtected(pcb *models.PCB) {
 		if !procesoInsertado {
 			models.QueueReady.Add(pcb)
 		}
-
 		if models.KernelConfig.SchedulerAlgorithm == "SRT" {
 			processToInterrupt := GetPCBConMayorRafagaRestante()
 			if processToInterrupt != nil && processToInterrupt.PID != pcb.PID {
@@ -189,7 +165,6 @@ func AddProcessToReadyProtected(pcb *models.PCB) {
 	}
 }
 
-// NotifyToReady notifica al STS que hay un nuevo proceso en la cola READY.
 func NotifyToReady() {
 	select {
 	case models.NotifyReady <- 1:

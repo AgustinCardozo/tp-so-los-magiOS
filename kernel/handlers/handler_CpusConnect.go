@@ -8,26 +8,28 @@ import (
 	"strconv"
 
 	cpuModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 )
 
 func ConnectCpuHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		var cpuConnected cpuModel.CpuN
-		err := json.NewDecoder(request.Body).Decode(&cpuConnected)
-
-		if err != nil {
+		if err := json.NewDecoder(request.Body).Decode(&cpuConnected); err != nil {
 			http.Error(writer, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		cpuConnected.IsFree = true
+		kernelCpuInfo := &helpers.CpuInfo{
+			Id:     cpuConnected.Id,
+			Ip:     cpuConnected.Ip,
+			Port:   cpuConnected.Port,
+			IsFree: true,
+		}
 
-		slog.Debug(fmt.Sprintf("CPU conectada: %v", cpuConnected))
-
-		//Guarda el dispositivo en el map de dispositivos conectados
-		key := strconv.Itoa(cpuConnected.Id)
-		models.ConnectedCpuMap.Set(key, &cpuConnected)
+		slog.Debug(fmt.Sprintf("CPU conectada: %v", kernelCpuInfo))
+		key := strconv.Itoa(kernelCpuInfo.Id)
+		models.ConnectedCpuMap.Set(key, kernelCpuInfo)
 		writer.WriteHeader(http.StatusOK)
 	}
 }

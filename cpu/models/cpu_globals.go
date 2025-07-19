@@ -23,7 +23,7 @@ type TLBEntry struct {
 	PID         uint
 	PageNumber  int
 	FrameNumber int
-	LastUsed    int64 //contador para LRU
+	LastUsed    int64
 }
 
 type MemoryConfig struct {
@@ -34,12 +34,6 @@ type MemoryConfig struct {
 
 var MemConfig *MemoryConfig
 
-type ExecuteInstructionRequest struct {
-	Pid    uint `json:"pid"`
-	Values []string
-}
-
-// TODO: agregar los registros que consideremos necesarios
 type Registers struct {
 	PC uint
 }
@@ -65,13 +59,6 @@ type CpuN struct {
 	PIDRafaga    float32
 }
 
-// Para la instrucción READ
-type MemoryReadRequest struct {
-	Pid             uint `json:"pid"`
-	PhysicalAddress int  `json:"physicalAddress"`
-	Size            int  `json:"size"`
-}
-
 type WriteRequest struct {
 	Pid             uint   `json:"pid"`
 	PhysicalAddress int    `json:"physical_address"`
@@ -84,6 +71,12 @@ type ReadRequest struct {
 	Size            int  `json:"size"`
 }
 
-// DEFINICION DE ERRORES
+// SyscallData es una estructura genérica para devolver datos de syscall al Kernel.
+// NO depende del paquete Kernel, rompiendo el ciclo.
+type SyscallData struct {
+	Type   string
+	Values []string
+}
+
 var ErrInvalidInstruction = errors.New("invalid instruction")
 var ErrInvalidAddress = errors.New("invalid address")
