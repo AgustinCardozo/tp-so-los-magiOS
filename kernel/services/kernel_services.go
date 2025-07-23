@@ -33,8 +33,23 @@ func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
 		device.Name, device.Ip, device.Port, pid, timeSleep))
 
 	response, err := client.DoRequest(device.Port, device.Ip, "POST", "io", body)
-	var deviceResponse ioModel.DeviceResponse
 
+	if err != nil {
+		slog.Error(fmt.Sprintf("Error enviando request a ip: %s puerto: %d - %v", device.Ip, device.Port, err))
+
+		// El dispositivo no está disponible, movemos el proceso a EXIT
+		// (Podríamos necesitar encontrar el proceso primero si no está en EXEC)
+		pcb, _, found := FindPCBInAnyQueue(pid)
+		if found && pcb.EstadoActual == models.EstadoExecuting {
+			_, _, moveErr := MoveProcessToState(pid, models.EstadoExit, false)
+			if moveErr != nil {
+				slog.Error("No se pudo mover a EXIT el proceso tras fallo de IO", "pid", pid, "error", moveErr)
+			}
+		}
+		return err // Devolvemos el error para que el llamador sepa que algo falló
+	}
+
+	var deviceResponse ioModel.DeviceResponse
 	if response.StatusCode != 200 {
 		slog.Error(fmt.Sprintf("status code: %d", response.StatusCode))
 		panic(response.Status)

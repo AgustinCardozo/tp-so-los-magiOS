@@ -2,11 +2,12 @@ package services
 
 import (
 	"fmt"
+	"log/slog"
+	"strconv"
+
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"log/slog"
-	"strconv"
 )
 
 func ExecuteIO(result models.PCBExecuteRequest) {
