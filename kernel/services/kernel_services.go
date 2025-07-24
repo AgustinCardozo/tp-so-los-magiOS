@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"strings"
 
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
@@ -156,13 +155,13 @@ func BlockedProcess(pid uint, reason string) {
 		return
 	}
 
-	if strings.Contains(reason, "no se encuentra disponible") {
-		pcb.PC--
-		err := models.QueueExec.Set(index, pcb)
-		if err != nil {
-			slog.Error(fmt.Sprintf("error al modificar el proceso %d", pcb.PID))
-		}
-	}
+	//if strings.Contains(reason, "no se encuentra disponible") {
+	//	pcb.PC--
+	//	err := models.QueueExec.Set(index, pcb)
+	//	if err != nil {
+	//		slog.Error(fmt.Sprintf("error al modificar el proceso %d", pcb.PID))
+	//	}
+	//}
 	//models.QueueExec.Remove(index)
 
 	pcb, isSuccess, err := MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
@@ -175,12 +174,12 @@ func BlockedProcess(pid uint, reason string) {
 	// LOG OBLIGATORIO DE BLOQUEO POR IO
 	slog.Info(fmt.Sprintf("## (%d) - Bloqueado por IO: %s", pid, reason))
 
-	cpu := models.ConnectedCpuMap.GetCPUByPid(pcb.PID)
-
-	if cpu != nil {
-		//	slog.Error(fmt.Sprintf("No se encontro la CPU para el proceso <%d>", pid))
-		models.ConnectedCpuMap.MarkAsFree(strconv.Itoa(cpu.Id))
-	}
+	//cpu := models.ConnectedCpuMap.GetCPUByPid(pcb.PID)
+	//
+	//if cpu != nil {
+	//	//	slog.Error(fmt.Sprintf("No se encontro la CPU para el proceso <%d>", pid))
+	//	models.ConnectedCpuMap.MarkAsFree(strconv.Itoa(cpu.Id))
+	//}
 
 	StartSuspensionTimer(pcb)
 }
@@ -282,7 +281,7 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 		return found, errorMessage
 	}
 
-	slog.Warn("Proceso no encontrado en la cola de bloqueados", "pid", pid)
+	slog.Debug("Proceso no encontrado en la cola de bloqueados", "pid", pid)
 
 	// Buscar el proceso en la cola de bloqueados
 	pcb, index, found = models.QueueSuspBlocked.Find(func(pcb *models.PCB) bool {

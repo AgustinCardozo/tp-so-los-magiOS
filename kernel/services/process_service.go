@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/list"
 )
@@ -131,6 +132,8 @@ func AddProcessToQueue(pid uint, estado models.Estado) (bool, error) {
 		targetQueue = models.QueueSuspBlocked
 		queueName = "QueueSuspBlocked"
 	case models.EstadoExit:
+		// Antes de mover el proceso a la cola de EXIT, lo limpiamos de las listas de espera de IO.
+		helpers.RemovePidFromAllWaitingLists(int(pid))
 		targetQueue = models.QueueExit
 		queueName = "QueueExit"
 	default:
@@ -247,16 +250,16 @@ func MoveProcessToState(pid uint, nuevoEstado models.Estado, needIncrementPC boo
 
 	if targetQueueName == "QueueReady" {
 		AddProcessToReady(removedPCB)
-		if needIncrementPC {
-			removedPCB.PC++
-			index = findProcessIndexByPID(targetQueue, removedPCB.PID)
-			err := targetQueue.Set(index, removedPCB)
-
-			if err != nil {
-				slog.Error("error: %v", err)
-				panic(err)
-			}
-		}
+		//if needIncrementPC {
+		//	removedPCB.PC++
+		//	index = findProcessIndexByPID(targetQueue, removedPCB.PID)
+		//	err := targetQueue.Set(index, removedPCB)
+		//
+		//	if err != nil {
+		//		slog.Error("error: %v", err)
+		//		panic(err)
+		//	}
+		//}
 	} else {
 		targetQueue.Add(removedPCB)
 	}

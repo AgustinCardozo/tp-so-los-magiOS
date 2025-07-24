@@ -34,15 +34,14 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 	deviceRequestedAux, indexAux, exists := connectedDeviceListAux.Find(func(d ioModel.Device) bool {
 		return d.IsFree
 	})
-
-	// En caso de que no encuentre ningún dispositivo libre, se bloquea el proceso
+	// En caso de que no encuentre ningún dispositivo libre, SE AÑADE A LA LISTA DE ESPERA y se bloquea.
 	if index < 0 || !exists {
 		slog.Debug("El dispositivo se encuentra ocupado...")
+		
+		// El proceso solo se añade a la lista de espera si el dispositivo está ocupado.
 		helpers.AddPidForDevice(deviceRequested.Name, int(result.SyscallRequest.Pid))
+
 		BlockedProcess(result.SyscallRequest.Pid, fmt.Sprintf("El dispositivo %s no se encuentra disponible", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "block",
-		//})
 		return
 	}
 

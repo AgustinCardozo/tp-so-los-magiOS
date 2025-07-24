@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	ioHandler "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/handlers"
@@ -39,7 +40,7 @@ func main() {
 	config.InitConfig(ConfigPath, &models.IoConfig)
 	models.IoConfig.PortIo, _ = strconv.Atoi(ioPort)
 
-	logPath, err := log.BuildLogPath("io_%s", models.IoName)
+	logPath, err := log.BuildLogPath("io_%s_%s", models.IoName, ioPort)
 	if err != nil {
 		slog.Error("No se pudo construir el log path", "err", err)
 		return
@@ -47,29 +48,37 @@ func main() {
 
 	log.InitLogger(logPath, models.IoConfig.LogLevel)
 
-	slog.Debug(fmt.Sprintf("Port IO: %d - IO: %s", models.IoConfig.PortIo, models.IoName))
+	slog.Info(fmt.Sprintf("Port IO: %d - IO: %s", models.IoConfig.PortIo, models.IoName))
 
 	services.ConnectToKernel(models.IoName, models.IoConfig)
+
+	// CREAR UN WAITGROUP
+	var wg sync.WaitGroup
+	wg.Add(1) // Le decimos que vamos a esperar a una goroutine.
 
 	signal.Notify(models.Shutdown, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
+		defer wg.Done() // Cuando esta goroutine termine, avisará al WaitGroup.
 		sig := <-models.Shutdown
 		slog.Debug("Señal recibida, cerrando módulo IO", "signal", sig)
 
 		// Notifica al Kernel que se cierra este módulo
 		services.NotifyDisconnection()
-
-		os.Exit(0)
 	}()
 
 	http.HandleFunc("GET /", handlers.HandshakeHandler(fmt.Sprintf("Bienvenido al módulo de IO - Dispositivo: %s", models.IoName)))
 	http.HandleFunc("GET /io", handlers.HandshakeHandler("IO en funcionamiento 🚀"))
 	http.HandleFunc("POST /io", ioHandler.SleepHandler())
 
-	err = server.InitServer(models.IoConfig.PortIo)
-	if err != nil {
-		slog.Error(fmt.Sprintf("error initializing server: %v", err))
-		panic(err)
-	}
+	go func() {
+		err = server.InitServer(models.IoConfig.PortIo)
+		if err != nil {
+			slog.Error(fmt.Sprintf("error initializing server: %v", err))
+			panic(err)
+		}
+	}()
+
+	wg.Wait() // La ejecución principal se bloqueará aquí hasta que la goroutine llame a wg.Done().
+	slog.Info("Módulo IO cerrado correctamente.")
 }

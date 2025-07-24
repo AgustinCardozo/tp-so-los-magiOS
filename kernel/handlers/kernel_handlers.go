@@ -6,11 +6,13 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
+
 	cpuModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/services"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
+	//"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
 
 func ConnectIoHandler() func(http.ResponseWriter, *http.Request) {
@@ -25,7 +27,7 @@ func ConnectIoHandler() func(http.ResponseWriter, *http.Request) {
 
 		device.IsFree = true
 
-		slog.Debug(fmt.Sprintf("Dispositivo conectado: %v", device))
+		slog.Info(fmt.Sprintf("Dispositivo conectado: %v", device))
 
 		//Guarda el dispositivo en el map de dispositivos conectados
 		models.ConnectedDeviceList.Add(device)
@@ -78,57 +80,48 @@ func GetCpuMapHandlers() func(http.ResponseWriter, *http.Request) {
 
 func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		var device ioModel.DeviceResponse
-		err := json.NewDecoder(request.Body).Decode(&device)
-
-		if err != nil {
-			http.Error(writer, err.Error(), http.StatusBadRequest)
+		slog.Warn("¡HANDLER 'FinishDeviceHandler' ACTIVADO POR UNA PETICIÓN!")
+		var req ioModel.DeviceResponse
+		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {
+			http.Error(writer, "Request inválida", http.StatusBadRequest)
 			return
 		}
 
-		isSuccess, pid := services.FinishDevice(device.Port)
+		// Verificamos que la razón sea la desconexión del dispositivo
+		if req.Reason == "KILL" {
+			slog.Warn("Señal de desconexión recibida del dispositivo.", "device_name", req.Name, "port", req.Port)
 
-		if !isSuccess {
-			slog.Error("Qué rompimos? :(")
-			http.Error(writer, "Qué rompimos? :(", http.StatusBadRequest)
-			return
-		}
-
-		pcb, _, isSuccess := services.FindPCBInAnyQueue(uint(pid))
-
-		if !isSuccess {
-			slog.Error(fmt.Sprintf("No se encontre el proceso <%d>", pid))
-			http.Error(writer, "o se encontre el proceso :(", http.StatusBadRequest)
-			return
-		}
-
-		//var state models.Estado = models.EstadoReady
-		//
-		//if pcb.EstadoActual == models.EstadoSuspendidoBlocked {
-		//	state = models.EstadoSuspendidoReady
-		//}
-
-		if device.Reason == "KILL" {
-			slog.Debug("Se murió :(")
-			//state = models.EstadoExit
+			// 1. Remover el dispositivo de la lista de conectados.
 			models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
-				return d.Port == device.Port
+				return d.Port == req.Port
 			})
+
+			// 2. Verificar si quedan otras instancias de este dispositivo.
+			remainingDevices := models.ConnectedDeviceList.FindAll(func(d ioModel.Device) bool {
+				return d.Name == req.Name
+			})
+
+			// 3. Si era el último, finalizar todos los procesos que lo esperaban.
+			if remainingDevices.Size() == 0 {
+				slog.Warn("Era la última instancia del dispositivo. Finalizando procesos en espera...", "device_name", req.Name)
+
+				waitingPids, found := helpers.GetPidsForDevice(req.Name)
+				if found {
+					for _, pid := range waitingPids {
+						// Buscamos el PCB en cualquier cola (BLOCKED o SUSP_BLOCKED).
+						pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(pid))
+						if pcbFound && (pcb.EstadoActual == models.EstadoBlocked || pcb.EstadoActual == models.EstadoSuspendidoBlocked) {
+							slog.Info("Finalizando proceso huérfano", "pid", pid, "estado_actual", pcb.EstadoActual)
+							// Movemos el proceso directamente a EXIT.
+							services.MoveProcessToState(uint(pid), models.EstadoExit, false)
+						}
+					}
+					// Limpiamos la lista de espera para este dispositivo.
+					helpers.RemoveDeviceFromWaiting(req.Name)
+				}
+			}
 		}
 
-		_, isSuccess, err = services.MoveProcessToState(pcb.PID, models.EstadoExit, pcb.EstadoActual == models.EstadoReady)
-
-		if !isSuccess || err != nil {
-			slog.Error("Qué rompimos? :(")
-			http.Error(writer, "Qué rompimos? :(", http.StatusBadRequest)
-			return
-		}
-
-		ProcessNextWaitingDevice(device, writer)
-		//models.NotifyBlocked <- 1
-		//services.NotifyToBlocked()
-
-		services.StartLongTermScheduler()
-		server.SendJsonResponse(writer, device)
+		writer.WriteHeader(http.StatusOK)
 	}
 }
