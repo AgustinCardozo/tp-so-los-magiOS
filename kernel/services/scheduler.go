@@ -34,10 +34,9 @@ func longTermScheduler() {
 		<-models.NotifyLongScheduler
 		slog.Debug("Planificador de Largo Plazo activo")
 
-		//1. Finalizar procesos pendientes en EXIT
-		if models.QueueExit.Size() > 0 {
+		// 1. Finalizar TODOS los procesos pendientes en EXIT
+		for models.QueueExit.Size() > 0 {
 			FinishProcess()
-			continue
 		}
 
 		// 2. Procesos suspendidos listos tienen prioridad
