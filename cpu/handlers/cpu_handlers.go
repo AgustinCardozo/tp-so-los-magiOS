@@ -2,13 +2,15 @@ package handlers
 
 import (
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/services"
 	kernelModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	memoriaModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
-	"log/slog"
-	"net/http"
 )
 
 func ExecuteProcessHandler(cpuConfig *models.Config) func(http.ResponseWriter, *http.Request) {
@@ -33,6 +35,9 @@ func ExecuteProcessHandler(cpuConfig *models.Config) func(http.ResponseWriter, *
 		var isFinished, isBlocked, isSyscall bool = false, false, false
 		var syscallRequest kernelModel.SyscallRequest
 
+		// 1. INICIAMOS EL CRONÓMETRO
+		startTime := time.Now()
+
 		models.InterruptControl.PID = int(instructionRequest.Pid)
 		for !models.InterruptControl.InterruptPending && !isFinished && !isBlocked {
 			fetchResult := services.Fetch(request, cpuConfig)
@@ -51,35 +56,33 @@ func ExecuteProcessHandler(cpuConfig *models.Config) func(http.ResponseWriter, *
 			request.PC = int(models.CpuRegisters.PC)
 		}
 
+		// 2. CALCULAMOS EL TIEMPO TOTAL DE EJECUCIÓN
+		executionTime := time.Since(startTime)
+
+		// Preparamos la respuesta para el Kernel
 		response := kernelModel.PCBExecuteRequest{
-			PID: request.Pid,
-			PC:  request.PC,
+			PID:             request.Pid,
+			PC:              request.PC,
+			ExecutionTimeMs: float32(executionTime.Milliseconds()), // 3. ASIGNAMOS SIEMPRE EL TIEMPO
 		}
 
+		// Asignamos el StatusCode correspondiente según el motivo de la finalización
 		if models.InterruptControl.InterruptPending {
 			response.StatusCodePCB = kernelModel.NeedInterrupt
-			slog.Debug("ExecuteProcessHandler need interrupt")
-		}
-
-		if isBlocked && !isSyscall {
-			response.StatusCodePCB = kernelModel.NeedReplan
-			slog.Debug("ExecuteProcessHandler need re-plan")
-		}
-
-		if isSyscall && !isFinished {
+			slog.Debug("ExecuteProcessHandler: Interrupción recibida, devolviendo NeedInterrupt.")
+		} else if isSyscall {
 			response.StatusCodePCB = kernelModel.NeedExecuteSyscall
 			response.SyscallRequest = syscallRequest
-			slog.Debug("ExecuteProcessHandler need execute syscall")
-		}
-
-		if isFinished && !isBlocked && !models.InterruptControl.InterruptPending {
-			if isBlocked {
-				response.SyscallRequest = syscallRequest
-			}
+			slog.Debug("ExecuteProcessHandler: Syscall solicitada, devolviendo NeedExecuteSyscall.")
+		} else if isFinished {
 			response.StatusCodePCB = kernelModel.NeedFinish
-			slog.Debug("ExecuteProcessHandler need finish")
+			slog.Debug("ExecuteProcessHandler: Proceso finalizado, devolviendo NeedFinish.")
+		} else if isBlocked {
+			response.StatusCodePCB = kernelModel.NeedReplan
+			slog.Debug("ExecuteProcessHandler: Proceso bloqueado, devolviendo NeedReplan.")
 		}
 
+		// Reiniciamos la bandera de interrupción y enviamos la respuesta
 		models.InterruptControl.InterruptPending = false
 		server.SendJsonResponse(w, response)
 	}

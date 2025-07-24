@@ -82,10 +82,11 @@ const (
 )
 
 type PCBExecuteRequest struct {
-	PID            uint
-	PC             int
-	StatusCodePCB  StatusCodePCB
-	SyscallRequest SyscallRequest
+	PID             uint
+	PC              int
+	StatusCodePCB   StatusCodePCB
+	SyscallRequest  SyscallRequest
+	ExecutionTimeMs float32
 }
 
 type StatusCodePCB int

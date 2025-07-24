@@ -34,11 +34,40 @@ func StartShortTermScheduler() {
 // 5. Ejecuta el proceso en otra Goroutine -> 6. Al finalizar el proceso (o ser interrumpido), libera la CPU
 func SelectToExecute() bool {
 	slog.Debug("Buscando CPU libre para ejecutar proceso...")
-
 	// Buscamos una CPU disponible para ejecutar nuestro proceso
 	cpu, ok := models.ConnectedCpuMap.GetFirstFree()
+
+	// Si no hay CPU libre Y el algoritmo es SRT, verificamos si podemos desalojar a alguien
+	if !ok && models.KernelConfig.SchedulerAlgorithm == "SRT" {
+
+		// Obtenemos el proceso más corto de la cola READY
+		procesoMasCortoEnReady, err := models.QueueReady.Get(0) // La cola ya está ordenada
+		if err != nil {
+			return false // No hay procesos en READY, no hacemos nada
+		}
+
+		// Buscamos al proceso en ejecución con la ráfaga restante más larga
+		processToInterrupt := GetPCBConMayorRafagaRestante()
+		if processToInterrupt == nil {
+			return false // No hay nadie ejecutando para interrumpir
+		}
+
+		rafagaRestante := processToInterrupt.RafagaEstimada - processToInterrupt.RafagaReal
+
+		slog.Debug("SRT: No hay CPU libre. Verificando desalojo.", "proceso_nuevo", procesoMasCortoEnReady.PID, "estimacion_nuevo", procesoMasCortoEnReady.RafagaEstimada)
+		slog.Debug("SRT: Comparando.", "proceso_en_cpu", processToInterrupt.PID, "rafaga_restante", rafagaRestante)
+
+		// Si el proceso más corto en READY es más corto que lo que le falta al que está en EXEC...
+		if procesoMasCortoEnReady.RafagaEstimada < rafagaRestante {
+			slog.Warn("SRT: DECISIÓN: ¡Interrumpir!", "proceso_a_desalojar", processToInterrupt.PID)
+			cpuAInterrumpir := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
+			SendInterruption(processToInterrupt.PID, cpuAInterrumpir.Port, cpuAInterrumpir.Ip)
+			return false // No ejecutamos nada ahora, esperamos la interrupción
+		}
+	}
+
 	if !ok {
-		slog.Debug("No hay CPU disponible.")
+		slog.Debug("No hay CPU disponible y no se puede desalojar.")
 		return false // No hay CPU libre, no se puede ejecutar un proceso
 	}
 
@@ -73,16 +102,12 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 }
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
-	inicioEjecucion := time.Now()
 	result := ExecuteProcess(pcb, cpu)
-
-	tiempoEjecutado := time.Since(inicioEjecucion)
-
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
 	// Si el algoritmo escogido es
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
-		pcb.RafagaReal = float32(tiempoEjecutado.Milliseconds())
+		pcb.RafagaReal = result.ExecutionTimeMs
 		// Est(n+1)        =                α          * R(n)           + (1 - α)                      * Est(n)
 		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
 	}
@@ -249,10 +274,8 @@ func AddProcessToReady(pcb *models.PCB) {
 
 	case "SJF", "SRT": // Inserto ordenadamente en la cola READY, ordenada por Rafaga ascendente
 		procesoInsertado := false
-
 		for i := 0; i < models.QueueReady.Size(); i++ {
 			procesoIterado, _ := models.QueueReady.Get(i)
-
 			if pcb.RafagaEstimada < procesoIterado.RafagaEstimada {
 				models.QueueReady.Insert(i, pcb) // Inserto el proceso en la posición i
 				procesoInsertado = true
@@ -264,32 +287,8 @@ func AddProcessToReady(pcb *models.PCB) {
 			models.QueueReady.Add(pcb)
 		}
 
-		if models.KernelConfig.SchedulerAlgorithm == "SRT" {
-			//Busca el proceso (PCB) que se esta ejecutando con la mayor rafaga restante estimada
-			processToInterrupt := GetPCBConMayorRafagaRestante()
-
-			if processToInterrupt == nil {
-				slog.Debug("No hay procesos ejecutándose para interrumpir")
-				return
-			}
-
-			// Validar que no sea el mismo proceso que acaba de llegar a READY
-			if processToInterrupt.PID == pcb.PID {
-				slog.Debug("El proceso a interrumpir es el mismo que se intenta encolar, no se interrumpe")
-				return
-			}
-			rafagaRestante := processToInterrupt.RafagaEstimada - processToInterrupt.RafagaReal
-
-			if pcb.RafagaEstimada < rafagaRestante {
-				//GetCPUByPid recorre las CPUs conectadas y retorna la qe esta ejecutando el PID solicitado
-				cpu := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
-				//SI ES POSITIVO, SE CONECTA AL ENDPOINT DE CPU PARA PEDIRLE QUE DESALOJE AL PROCESO TAL
-				SendInterruption(processToInterrupt.PID, cpu.Port, cpu.Ip)
-			}
-		}
+		NotifyToReady()
 	}
-
-	NotifyToReady()
 }
 
 func NotifyToReady() {
