@@ -105,20 +105,12 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu)
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
-	// Si el algoritmo escogido es
+	// Si el algoritmo escogido es SJF o SRT, se actualiza la ráfaga
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
 		pcb.RafagaReal = result.ExecutionTimeMs
-		// Est(n+1)        =                α          * R(n)           + (1 - α)                      * Est(n)
+		// Est(n+1) = α * R(n) + (1 - α) * Est(n)
 		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
 	}
-	/*
-		// Remover el proceso de la cola EXEC antes de cambiar de estado
-		index := findProcessIndexByPID(models.QueueExec, pcb.PID)
-		if index != -1 && result.StatusCodePCB != models.NeedExecuteSyscall && result.StatusCodePCB != models.NeedFinish {
-			models.QueueExec.Remove(index)
-		}
-	*/
-
 	pcb.Mutex.Unlock()
 
 	switch result.StatusCodePCB {
@@ -127,10 +119,8 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		EndProcess(pcb, "Finalización solicitada por el proceso")
 		if size := helpers.HasMoreThanOnePidWaiting(); size {
 			pidWaiting, _, isSuccess := helpers.GetAndRemoveAnyWaitingPid()
-
 			if isSuccess {
 				isSuccess, errorMessage := UnblockSyscallBlocked(uint(pidWaiting))
-
 				if !isSuccess {
 					slog.Error(errorMessage)
 					panic(errorMessage)
@@ -149,27 +139,28 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		AddProcessToReady(pcb)
 
 	case models.NeedExecuteSyscall:
-		syscallName := result.SyscallRequest.Type
+		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
 
-		if syscallName == "IO" {
-			go ExecuteIO(result)
+		// 1. Mover el proceso a BLOCKED de forma síncrona.
+		_, _, err := MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
+		if err != nil {
+			slog.Error("Error crítico al mover proceso a BLOCKED antes de IO", "pid", pcb.PID, "error", err)
+			EndProcess(pcb, "Error interno del planificador")
+			break // Salimos del switch
 		}
 
-		if syscallName == "DUMP_MEMORY" {
-			go ExecuteDUMP(result)
+		// 2. Lanzar la operación de larga duración en una gorutina.
+		if result.SyscallRequest.Type == "IO" {
+			go ExecuteIO(pcb, result.SyscallRequest)
 		}
 
-		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, syscallName))
+		if result.SyscallRequest.Type == "DUMP_MEMORY" {
+			go ExecuteDUMP(pcb, result.SyscallRequest)
+		}
 	}
-	// Liberar CPU
-	models.ConnectedCpuMap.MarkAsFree(CPUID)
 
-	//select {
-	//case models.NotifyReady <- 1:
-	//	// Se pudo enviar la notificación
-	//default:
-	//	// Ya hay una notificación pendiente, no hacemos nada
-	//}
+	// Liberar CPU. Esto se ejecuta inmediatamente después del cambio de estado.
+	models.ConnectedCpuMap.MarkAsFree(CPUID)
 	NotifyToReady()
 }
 

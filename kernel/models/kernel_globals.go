@@ -65,6 +65,7 @@ type PCB struct {
 	RafagaReal     float32    // Duración real de la rafaga actual
 	Size           int        // Tamaño del proceso en memoria
 	RafagaEstimada float32    // Estimación de la próxima rafaga
+	LastSyscallParams []string // Para guardar los parámetros de la última syscall (ej: ["DISCO", "3000"])
 	Mutex          sync.Mutex // Mutex para proteger concurrencia
 }
 

@@ -2,7 +2,6 @@ package services
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,56 +17,35 @@ import (
 
 // este servicio le solicita al dispositivo que duerme por el tiempo que le pasemos.
 func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
-	//Crea y codifica la request de conexion a Kernel
+	//Crea y codifica la request
 	var request = models.DeviceRequest{Pid: pid, SuspensionTime: timeSleep}
 	body, err := json.Marshal(request)
-
 	if err != nil {
-		slog.Error("error", slog.String("message", err.Error()))
+		slog.Error("error al serializar DeviceRequest", "error", err)
 		return err
 	}
 
-	//Envia la request de conexion a Kernel
+	//Envia la request de inicio de IO al dispositivo
 	slog.Debug(fmt.Sprintf("Enviando syscall a dispositivo %s (%s:%d) - PID: %d - Tiempo: %dms",
 		device.Name, device.Ip, device.Port, pid, timeSleep))
 
-	response, err := client.DoRequest(device.Port, device.Ip, "POST", "io", body)
+	_, err = client.DoRequest(device.Port, device.Ip, "POST", "io", body)
 
+	// Si DoRequest devuelve un error, significa que no se pudo conectar con el dispositivo.
 	if err != nil {
-		slog.Error(fmt.Sprintf("Error enviando request a ip: %s puerto: %d - %v", device.Ip, device.Port, err))
+		slog.Error(fmt.Sprintf("Error de conexión con dispositivo de IO %s", device.Name), "pid", pid, "error", err)
 
-		// El dispositivo no está disponible, movemos el proceso a EXIT
-		// (Podríamos necesitar encontrar el proceso primero si no está en EXEC)
+		// Si el dispositivo no está disponible, movemos el proceso a EXIT.
 		pcb, _, found := FindPCBInAnyQueue(pid)
-		if found && pcb.EstadoActual == models.EstadoExecuting {
-			_, _, moveErr := MoveProcessToState(pid, models.EstadoExit, false)
-			if moveErr != nil {
-				slog.Error("No se pudo mover a EXIT el proceso tras fallo de IO", "pid", pid, "error", moveErr)
-			}
+		// Corregimos el estado que buscamos a BLOCKED
+		if found && pcb.EstadoActual == models.EstadoBlocked {
+			EndProcess(pcb, "Fallo de comunicación con dispositivo de IO")
 		}
-		return err // Devolvemos el error para que el llamador sepa que algo falló
-	}
-
-	var deviceResponse ioModel.DeviceResponse
-	if response.StatusCode != 200 {
-		slog.Error(fmt.Sprintf("status code: %d", response.StatusCode))
-		panic(response.Status)
-		return errors.New("respuesta inválida")
-	}
-
-	responseBody, _ := io.ReadAll(response.Body)
-	slog.Debug(fmt.Sprintf("Response: %s", string(responseBody)))
-
-	err = json.Unmarshal(responseBody, &deviceResponse)
-	if err != nil {
-		slog.Error(fmt.Sprintf("error parseando el JSON: %v", err))
 		return err
 	}
 
-	slog.Debug(fmt.Sprintf("Response: %s", deviceResponse.Reason))
-
-	// se bloquea proceso
-	BlockedProcess(pid, deviceResponse.Reason)
+	// No es necesario procesar la respuesta. El dispositivo nos avisará cuando termine
+	// a través de otro endpoint. La función termina aquí exitosamente.
 	return nil
 }
 
