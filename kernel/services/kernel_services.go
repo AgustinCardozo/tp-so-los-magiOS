@@ -106,7 +106,7 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 			"action": "continue",
 		})
 	case "EXIT":
-		EndProcess(syscallRequest.Pid, fmt.Sprintf("Se ejecuta syscall %s", syscallRequest.Type))
+		// Enviamos la respuesta a la CPU para que sepa que el proceso debe terminar.
 		server.SendJsonResponse(writer, map[string]interface{}{
 			"action": "exit",
 		})
@@ -117,30 +117,19 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 	}
 }
 
-func EndProcess(pid uint, reason string) {
-	slog.Debug(fmt.Sprintf("[%d] Finaliza el proceso - Motivo: %s", pid, reason))
+func EndProcess(pcb *models.PCB, reason string) {
+	slog.Debug(fmt.Sprintf("[%d] Finaliza el proceso - Motivo: %s", pcb.PID, reason))
 
-	pcb, _, exists := models.QueueExec.Find(func(pcb *models.PCB) bool {
-		return pcb.PID == pid
-	})
-
-	if !exists {
-		slog.Error("No se encontró al proceso")
-		return
-	}
-
-	pcb, isSuccess, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
+	// Ya no buscamos el PCB, lo recibimos directamente.
+	_, isSuccess, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
 
 	if !isSuccess || err != nil {
-		slog.Error(fmt.Sprintf("No se encontro  el proceso <%d>", pid))
+		slog.Error(fmt.Sprintf("No se pudo mover el proceso <%d> a EXIT", pcb.PID), "error", err)
 		return
 	}
 	StartLongTermScheduler()
 
-	slog.Debug(fmt.Sprintf("El proceso <%d> se encuentra en estado %s", pcb.PID, pcb.EstadoActual))
-
-	//pcb.EstadoActual = models.EstadoExit
-	//models.QueueExit.Add(pcb)
+	slog.Debug(fmt.Sprintf("El proceso <%d> se movió a estado %s", pcb.PID, models.EstadoExit))
 }
 
 func BlockedProcess(pid uint, reason string) {
@@ -200,7 +189,10 @@ func DumpServices(pid uint, size int) {
 
 	if err != nil || response.StatusCode != 200 {
 		slog.Error(fmt.Sprintf("error: %v", err))
-		EndProcess(pid, "DUMP MEMORY")
+		pcb, _, found := FindPCBInAnyQueue(pid)
+		if found {
+			EndProcess(pcb, "Error en DUMP_MEMORY")
+		}
 		return
 	}
 

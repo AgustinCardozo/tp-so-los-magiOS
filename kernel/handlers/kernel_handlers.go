@@ -87,41 +87,53 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 			return
 		}
 
-		// Verificamos que la razón sea la desconexión del dispositivo
-		if req.Reason == "KILL" {
-			slog.Warn("Señal de desconexión recibida del dispositivo.", "device_name", req.Name, "port", req.Port)
-
-			// 1. Remover el dispositivo de la lista de conectados.
-			models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
-				return d.Port == req.Port
-			})
-
-			// 2. Verificar si quedan otras instancias de este dispositivo.
-			remainingDevices := models.ConnectedDeviceList.FindAll(func(d ioModel.Device) bool {
-				return d.Name == req.Name
-			})
-
-			// 3. Si era el último, finalizar todos los procesos que lo esperaban.
-			if remainingDevices.Size() == 0 {
-				slog.Warn("Era la última instancia del dispositivo. Finalizando procesos en espera...", "device_name", req.Name)
-
-				waitingPids, found := helpers.GetPidsForDevice(req.Name)
-				if found {
-					for _, pid := range waitingPids {
-						// Buscamos el PCB en cualquier cola (BLOCKED o SUSP_BLOCKED).
-						pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(pid))
-						if pcbFound && (pcb.EstadoActual == models.EstadoBlocked || pcb.EstadoActual == models.EstadoSuspendidoBlocked) {
-							slog.Info("Finalizando proceso huérfano", "pid", pid, "estado_actual", pcb.EstadoActual)
-							// Movemos el proceso directamente a EXIT.
-							services.MoveProcessToState(uint(pid), models.EstadoExit, false)
-						}
-					}
-					// Limpiamos la lista de espera para este dispositivo.
-					helpers.RemoveDeviceFromWaiting(req.Name)
-				}
-			}
+		// Asegurarnos de que la razón sea la desconexión
+		if req.Reason != "KILL" {
+			writer.WriteHeader(http.StatusOK)
+			return
 		}
 
+		slog.Warn("Señal de desconexión recibida del dispositivo.", "device_name", req.Name, "port", req.Port)
+
+		// 1. Buscar el dispositivo para saber qué PID lo estaba usando ANTES de eliminarlo.
+		device, _, found := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+			return d.Port == req.Port
+		})
+
+		if found && !device.IsFree {
+			// 2. Si un proceso estaba usando el dispositivo, moverlo a EXIT.
+			slog.Info("Finalizando proceso que estaba usando el dispositivo desconectado", "pid", device.PID)
+			services.MoveProcessToState(device.PID, models.EstadoExit, false)
+		}
+
+		// 3. Remover el dispositivo de la lista de conectados.
+		models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
+			return d.Port == req.Port
+		})
+
+		// 4. Verificar si quedan otras instancias de este dispositivo.
+		remainingDevices := models.ConnectedDeviceList.FindAll(func(d ioModel.Device) bool {
+			return d.Name == req.Name
+		})
+
+		// 5. Si era el último, finalizar a TODOS los procesos que lo esperaban.
+		if remainingDevices.Size() == 0 {
+			slog.Warn("Era la última instancia del dispositivo. Finalizando todos los procesos en espera...", "device_name", req.Name)
+
+			waitingPids, pidsFound := helpers.GetPidsForDevice(req.Name)
+			if pidsFound {
+				for _, pid := range waitingPids {
+					slog.Info("Finalizando proceso huérfano en espera", "pid", pid)
+					services.MoveProcessToState(uint(pid), models.EstadoExit, false)
+				}
+				// Limpiamos la lista de espera para este dispositivo.
+				helpers.RemoveDeviceFromWaiting(req.Name)
+			}
+		}
+		// ... (lógica para remover dispositivo y finalizar PCBs) ...
+		if req.Reason == "KILL" {
+			services.StartLongTermScheduler()
+		}
 		writer.WriteHeader(http.StatusOK)
 	}
 }

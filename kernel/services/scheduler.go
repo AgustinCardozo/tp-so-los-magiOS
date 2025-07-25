@@ -63,6 +63,12 @@ func longTermScheduler() {
 			runScheduler()
 		}
 
+		if areAllQueuesEmpty() {
+			slog.Debug("Todas las colas de procesos están vacías. Finalizando ejecución.")
+			models.Done <- true
+			return // Termina la goroutine del planificador
+		}
+
 	}
 }
 
@@ -162,4 +168,15 @@ func scheduleShortestFirst() {
 	process, _ := models.QueueNew.Get(indexMin)
 	processPtr := process
 	admitProcess(processPtr, models.QueueNew)
+}
+
+// Esta función verifica si todas las colas están vacías
+func areAllQueuesEmpty() bool {
+	return models.QueueNew.Size() == 0 &&
+		models.QueueReady.Size() == 0 &&
+		models.QueueExec.Size() == 0 &&
+		models.QueueBlocked.Size() == 0 &&
+		models.QueueSuspReady.Size() == 0 &&
+		models.QueueSuspBlocked.Size() == 0 &&
+		models.QueueExit.Size() == 0
 }

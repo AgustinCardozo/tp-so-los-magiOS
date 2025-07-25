@@ -111,18 +111,20 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		// Est(n+1)        =                α          * R(n)           + (1 - α)                      * Est(n)
 		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
 	}
-	// Remover el proceso de la cola EXEC antes de cambiar de estado
-	index := findProcessIndexByPID(models.QueueExec, pcb.PID)
-	if index != -1 && result.StatusCodePCB != models.NeedExecuteSyscall && result.StatusCodePCB != models.NeedFinish {
-		models.QueueExec.Remove(index)
-	}
+	/*
+		// Remover el proceso de la cola EXEC antes de cambiar de estado
+		index := findProcessIndexByPID(models.QueueExec, pcb.PID)
+		if index != -1 && result.StatusCodePCB != models.NeedExecuteSyscall && result.StatusCodePCB != models.NeedFinish {
+			models.QueueExec.Remove(index)
+		}
+	*/
 
 	pcb.Mutex.Unlock()
 
 	switch result.StatusCodePCB {
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
-		EndProcess(pcb.PID, "")
+		EndProcess(pcb, "Finalización solicitada por el proceso")
 		if size := helpers.HasMoreThanOnePidWaiting(); size {
 			pidWaiting, _, isSuccess := helpers.GetAndRemoveAnyWaitingPid()
 
@@ -135,9 +137,6 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 				}
 			}
 		}
-
-		//TransitionState(pcb, models.EstadoExit)
-		//models.QueueExit.Add(pcb)
 
 	case models.NeedReplan:
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando, pasando a READY", pcb.PID))

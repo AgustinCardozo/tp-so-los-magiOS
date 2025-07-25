@@ -18,11 +18,11 @@ func ExecuteIO(result models.PCBExecuteRequest) {
 
 	if !exists || deviceRequested.Name == "" {
 		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
-		EndProcess(result.SyscallRequest.Pid, fmt.Sprintf("No se encontro al dispositivo %s", result.SyscallRequest.Values[0]))
-		//server.SendJsonResponse(writer, map[string]interface{}{
-		//	"action": "exit",
-		//})
-		return
+		pcb, _, found := FindPCBInAnyQueue(result.SyscallRequest.Pid)
+        if found {
+            EndProcess(pcb, fmt.Sprintf("Dispositivo de I/O no encontrado: %s", result.SyscallRequest.Values[0]))
+        }
+        return
 	}
 
 	// Se crea una lista auxiliar con dispositivos del mismo tipo

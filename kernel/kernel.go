@@ -84,9 +84,14 @@ func main() {
 	http.HandleFunc("POST /kernel/ejecutarProceso", kernelHandler.ExecuteProcessHandler)
 
 	//Inicialización del servidor
-	err = server.InitServer(models.KernelConfig.PortKernel)
-	if err != nil {
-		slog.Error(fmt.Sprintf("error initializing server: %v", err))
-		panic(err)
-	}
+	go func() {
+		err := server.InitServer(models.KernelConfig.PortKernel)
+		if err != nil {
+			slog.Error(fmt.Sprintf("error initializing server: %v", err))
+			panic(err)
+		}
+	}()
+	// El programa principal espera la señal de que todo ha terminado
+	<-models.Done
+	slog.Info("Todas las tareas finalizadas. El Kernel se cerrará.")
 }

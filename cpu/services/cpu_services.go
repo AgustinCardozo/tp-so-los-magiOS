@@ -431,10 +431,7 @@ func DecodeAndExecute(pid uint, instructions string, cpuConfig *models.Config, i
 		*isSyscall = true
 		increase_PC()
 	case "EXIT":
-		syscallRequest.Pid = pid
-		syscallRequest.Type = value[0]
 		slog.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s", pid, value[0]))
-		*isSyscall = true
 		*isFinished = true
 	default:
 		slog.Error(fmt.Sprintf("Unknown instruction type %s", value[0]))
