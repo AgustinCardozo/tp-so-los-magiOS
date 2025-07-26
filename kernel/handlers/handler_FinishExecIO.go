@@ -83,7 +83,7 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 				return
 			}
 
-			go services.SleepDevice(uint(nextPid), sleepTime, deviceToUse)
+			go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
 
 		} else {
 			slog.Debug("No hay más procesos esperando por este dispositivo.", "device_name", req.Name)

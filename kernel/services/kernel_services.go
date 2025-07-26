@@ -15,8 +15,7 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
 
-// este servicio le solicita al dispositivo que duerme por el tiempo que le pasemos.
-func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
+func DispatchIORequest(pid uint, timeSleep int, device ioModel.Device) error {
 	//Crea y codifica la request
 	var request = models.DeviceRequest{Pid: pid, SuspensionTime: timeSleep}
 	body, err := json.Marshal(request)
@@ -25,29 +24,24 @@ func SleepDevice(pid uint, timeSleep int, device ioModel.Device) error {
 		return err
 	}
 
-	//Envia la request de inicio de IO al dispositivo
-	slog.Debug(fmt.Sprintf("Enviando syscall a dispositivo %s (%s:%d) - PID: %d - Tiempo: %dms",
-		device.Name, device.Ip, device.Port, pid, timeSleep))
+	slog.Info(fmt.Sprintf("## (%d) - Enviando solicitud de IO a %s", pid, device.Name))
 
 	_, err = client.DoRequest(device.Port, device.Ip, "POST", "io", body)
 
-	// Si DoRequest devuelve un error, significa que no se pudo conectar con el dispositivo.
+	// Si DoRequest devuelve un error, el dispositivo está caído.
 	if err != nil {
 		slog.Error(fmt.Sprintf("Error de conexión con dispositivo de IO %s", device.Name), "pid", pid, "error", err)
 
-		// Si el dispositivo no está disponible, movemos el proceso a EXIT.
+		// Finalizamos el proceso que intentaba usar el dispositivo caído.
 		pcb, _, found := FindPCBInAnyQueue(pid)
-		// Corregimos el estado que buscamos a BLOCKED
 		if found && pcb.EstadoActual == models.EstadoBlocked {
 			EndProcess(pcb, "Fallo de comunicación con dispositivo de IO")
 		}
 		return err
 	}
-
-	// No es necesario procesar la respuesta. El dispositivo nos avisará cuando termine
-	// a través de otro endpoint. La función termina aquí exitosamente.
 	return nil
 }
+
 
 func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWriter) {
 	syscallName := syscallRequest.Type

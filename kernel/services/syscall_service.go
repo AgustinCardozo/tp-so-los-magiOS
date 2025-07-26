@@ -1,7 +1,6 @@
 package services
 
 import (
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -9,7 +8,6 @@ import (
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
 )
 
 // ExecuteIO ahora recibe el pcb y la request. Su única misión es despachar la E/S o encolar el proceso.
@@ -55,20 +53,7 @@ func ExecuteIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	}
 
 	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
-
-	// Envía la petición directamente al dispositivo de E/S.
-	// Ya no se usa SleepDevice para evitar la doble llamada a BlockedProcess.
-	var request = models.DeviceRequest{Pid: pcb.PID, SuspensionTime: sleepTime}
-	body, err := json.Marshal(request)
-	if err != nil {
-		slog.Error("error en marshal de DeviceRequest", "message", err.Error())
-		EndProcess(pcb, "Error interno del Kernel")
-		return
-	}
-
-	slog.Info(fmt.Sprintf("## (%d) - Bloqueado por IO: %s", pcb.PID, deviceName))
-	client.DoRequest(device.Port, device.Ip, "POST", "io", body)
-	// No nos importa la respuesta aquí, la gestiona el handler FinishExecIOHandler.
+	go DispatchIORequest(pcb.PID, sleepTime, device)
 }
 
 func ExecuteDUMP(pcb *models.PCB, syscallRequest models.SyscallRequest) {

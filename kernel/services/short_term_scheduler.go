@@ -57,11 +57,21 @@ func SelectToExecute() bool {
 		slog.Debug("SRT: No hay CPU libre. Verificando desalojo.", "proceso_nuevo", procesoMasCortoEnReady.PID, "estimacion_nuevo", procesoMasCortoEnReady.RafagaEstimada)
 		slog.Debug("SRT: Comparando.", "proceso_en_cpu", processToInterrupt.PID, "rafaga_restante", rafagaRestante)
 
+		// Si el proceso en CPU ya terminó su ráfaga (o está a punto de), no tiene sentido desalojarlo.
+		if rafagaRestante <= 0 {
+			slog.Debug("SRT: No se desaloja porque al proceso en CPU no le queda ráfaga.")
+			return false // No se puede desalojar
+		}
+
 		// Si el proceso más corto en READY es más corto que lo que le falta al que está en EXEC...
 		if procesoMasCortoEnReady.RafagaEstimada < rafagaRestante {
 			slog.Warn("SRT: DECISIÓN: ¡Interrumpir!", "proceso_a_desalojar", processToInterrupt.PID)
 			cpuAInterrumpir := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
-			SendInterruption(processToInterrupt.PID, cpuAInterrumpir.Port, cpuAInterrumpir.Ip)
+			if cpuAInterrumpir != nil { // Asegurarse que la CPU fue encontrada
+				SendInterruption(processToInterrupt.PID, cpuAInterrumpir.Port, cpuAInterrumpir.Ip)
+			} else {
+				slog.Error("SRT: No se encontró la CPU para el proceso a desalojar", "pid", processToInterrupt.PID)
+			}
 			return false // No ejecutamos nada ahora, esperamos la interrupción
 		}
 	}

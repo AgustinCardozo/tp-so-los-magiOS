@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	ioHandler "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/handlers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
@@ -50,9 +51,28 @@ func main() {
 
 	slog.Info(fmt.Sprintf("Port IO: %d - IO: %s", models.IoConfig.PortIo, models.IoName))
 
+	http.HandleFunc("GET /", handlers.HandshakeHandler(fmt.Sprintf("Bienvenido al módulo de IO - Dispositivo: %s", models.IoName)))
+	http.HandleFunc("GET /io", handlers.HandshakeHandler("IO en funcionamiento 🚀"))
+	http.HandleFunc("POST /io", ioHandler.SleepHandler())
+
+	//  Iniciar el servidor HTTP del propio módulo en una gorutina
+	go func() {
+		err := server.InitServer(models.IoConfig.PortIo)
+		if err != nil {
+			slog.Error("error al inicializar el servidor de IO", "error", err)
+			// Si el servidor no puede iniciar, el módulo no puede funcionar.
+			// Usamos os.Exit para terminar la aplicación si esto falla.
+			os.Exit(1)
+		}
+	}()
+
+	// Esto le da una fracción de segundo al servidor del paso 1 para que esté
+	// completamente listo y escuchando en el puerto.
+	time.Sleep(100 * time.Millisecond)
+
 	services.ConnectToKernel(models.IoName, models.IoConfig)
 
-	// CREAR UN WAITGROUP
+	// GESTION DE CIERRE
 	var wg sync.WaitGroup
 	wg.Add(1) // Le decimos que vamos a esperar a una goroutine.
 
@@ -66,18 +86,8 @@ func main() {
 		// Notifica al Kernel que se cierra este módulo
 		services.NotifyDisconnection()
 	}()
-
-	http.HandleFunc("GET /", handlers.HandshakeHandler(fmt.Sprintf("Bienvenido al módulo de IO - Dispositivo: %s", models.IoName)))
-	http.HandleFunc("GET /io", handlers.HandshakeHandler("IO en funcionamiento 🚀"))
-	http.HandleFunc("POST /io", ioHandler.SleepHandler())
-
-	go func() {
-		err = server.InitServer(models.IoConfig.PortIo)
-		if err != nil {
-			slog.Error(fmt.Sprintf("error initializing server: %v", err))
-			panic(err)
-		}
-	}()
+	wg.Wait()
+	slog.Info("Módulo IO cerrado correctamente.")
 
 	wg.Wait() // La ejecución principal se bloqueará aquí hasta que la goroutine llame a wg.Done().
 	slog.Info("Módulo IO cerrado correctamente.")

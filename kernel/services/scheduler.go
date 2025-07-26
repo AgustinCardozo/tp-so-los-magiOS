@@ -39,6 +39,12 @@ func longTermScheduler() {
 			FinishProcess()
 		}
 
+		if areAllQueuesEmpty() {
+			slog.Info("Todas las colas de procesos están vacías. Finalizando ejecución.")
+			models.Done <- true
+			return // Termina la goroutine del planificador
+		}
+
 		// 2. Procesos suspendidos listos tienen prioridad
 		if models.QueueSuspReady.Size() > 0 {
 			NotifyToMediumScheduler()
