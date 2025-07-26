@@ -84,6 +84,9 @@ func SelectToExecute() bool {
 		return false // No hay CPU libre, no se puede ejecutar un proceso
 	}
 
+	// LOG DE DEPURACIÓN AÑADIDO
+	slog.Info("--- SelectToExecute ---", "Decidiendo qué ejecutar. Cola READY actual", models.QueueReady.GetAll())
+
 	pcb, err := models.QueueReady.Get(0)
 
 	if err != nil {
@@ -116,7 +119,7 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu) // Ejecuta en CPU y obtiene el resultado
-	
+
 	// Actualizar PC y métricas siempre
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
@@ -125,8 +128,6 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
 	}
 	pcb.Mutex.Unlock()
-
-	// --- INICIO DE LA LÓGICA DE CONTROL CORREGIDA ---
 
 	// Manejar el resultado de la ejecución
 	switch result.StatusCodePCB {
@@ -234,8 +235,13 @@ func AddProcessToReady(pcb *models.PCB) {
 
 	switch models.KernelConfig.SchedulerAlgorithm {
 	case "FIFO":
-		// En FIFO agrego al final sin ordenar
+		// LOG DE DEPURACIÓN AÑADIDO
+		slog.Info("--- AddProcessToReady ---", "PID a agregar", pcb.PID, "Cola READY ANTES", models.QueueReady.GetAll())
+
 		models.QueueReady.Add(pcb)
+
+		// LOG DE DEPURACIÓN AÑADIDO
+		slog.Info("--- AddProcessToReady ---", "PID agregado", pcb.PID, "Cola READY DESPUÉS", models.QueueReady.GetAll())
 
 	case "SJF", "SRT": // Inserto ordenadamente en la cola READY, ordenada por Rafaga ascendente
 		procesoInsertado := false

@@ -24,18 +24,24 @@ func ExecuteIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]
 
-	// ----> CÓDIGO CORREGIDO <----
 	// Primero, verifica que un dispositivo con ese nombre exista en el sistema.
 	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name
 	})
 	if !exists {
 		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", deviceName))
-		EndProcess(pcb, fmt.Sprintf("Dispositivo de I/O no encontrado: %s", deviceName))
+
+		// 1. Ya que lo movimos a BLOCKED, lo sacamos de ahí para pasarlo a EXIT.
+		models.QueueBlocked.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
+
+		// 2. Lo añadimos a la cola de finalizados.
+		models.QueueExit.Add(pcb)
+		TransitionState(pcb, models.EstadoExit)
+
+		// 3. Notificamos al planificador de largo plazo para que procese la finalización.
+		StartLongTermScheduler()
 		return
 	}
-	// ----> FIN DE CORRECCIÓN <----
-
 	// Ahora, busca una instancia LIBRE de ese dispositivo.
 	device, deviceIndex, isFree := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name && d.IsFree
