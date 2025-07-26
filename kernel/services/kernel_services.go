@@ -42,7 +42,6 @@ func DispatchIORequest(pid uint, timeSleep int, device ioModel.Device) error {
 	return nil
 }
 
-
 func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWriter) {
 	syscallName := syscallRequest.Type
 	slog.Info(fmt.Sprintf("## %d - Solicitó syscall: %s", syscallRequest.Pid, syscallName))
@@ -92,16 +91,19 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 func EndProcess(pcb *models.PCB, reason string) {
 	slog.Debug(fmt.Sprintf("[%d] Finaliza el proceso - Motivo: %s", pcb.PID, reason))
 
-	// Ya no buscamos el PCB, lo recibimos directamente.
-	_, isSuccess, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
+	// Adquirimos el bloqueo para que la transición a EXIT sea atómica.
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 
-	if !isSuccess || err != nil {
+	_, _, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
+
+	if err != nil {
 		slog.Error(fmt.Sprintf("No se pudo mover el proceso <%d> a EXIT", pcb.PID), "error", err)
 		return
 	}
-	StartLongTermScheduler()
 
-	slog.Debug(fmt.Sprintf("El proceso <%d> se movió a estado %s", pcb.PID, models.EstadoExit))
+	// Notificamos al planificador de largo plazo que hay un proceso en EXIT para procesar.
+	StartLongTermScheduler()
 }
 
 func BlockedProcess(pid uint, reason string) {
@@ -154,8 +156,6 @@ func DumpServices(pid uint, size int) {
 		return
 	}
 
-	BlockedProcess(pid, "dumping services")
-
 	response, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/dump-memory", body)
 	var dumpMemoryResponse memoriaModel.DumpMemoryResponse
 
@@ -184,18 +184,6 @@ func DumpServices(pid uint, size int) {
 		return
 	}
 
-	//pcb, _, exists := models.QueueBlocked.Find(func(pcb models.PCB) bool {
-	//	return pcb.PID == int(pid)
-	//})
-	//
-	//if !exists {
-	//	slog.Error("No se encontró al proceso")
-	//	return
-	//}
-	//
-	//pcb.EstadoActual = models.EstadoReady
-	//models.QueueReady.Add(pcb)
-
 	slog.Debug(fmt.Sprintf("Response: %s", dumpMemoryResponse.Result))
 }
 
@@ -221,55 +209,39 @@ func FinishDevice(port int) (bool, int) {
 }
 
 func UnblockSyscallBlocked(pid uint) (bool, string) {
-	// Validar si la cola de bloqueados está vacía
-	var errorMessage string = ""
-	//if models.QueueBlocked.Size() == 0 {
-	//	errorMessage = fmt.Sprintf("Cola de bloqueados vacía, no se puede procesar PID <%d>", pid)
-	//	//http.Error(writer, "No hay procesos bloqueados", http.StatusConflict)
-	//	return false, errorMessage
-	//}
-
-	// Buscar el proceso en la cola de bloqueados
+	// 1. Prioridad: Buscar en la cola de bloqueados
 	pcb, index, found := models.QueueBlocked.Find(func(pcb *models.PCB) bool {
-		return pcb.PID == uint(pid)
+		return pcb.PID == pid
 	})
 
 	if found {
-		//http.Error(writer, fmt.Sprintf("PID %d no está bloqueado", pid), http.StatusNotFound)
-		//return
 		models.QueueBlocked.Remove(index)
-		slog.Debug(fmt.Sprintf("Proceso eliminado de la cola de bloqueados <%d>", pid))
+		slog.Debug(fmt.Sprintf("Proceso %d terminó I/O y es removido de QueueIO.", pid))
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
-		//writer.WriteHeader(http.StatusOK)
-		return found, errorMessage
+		return true, ""
 	}
 
-	slog.Debug("Proceso no encontrado en la cola de bloqueados", "pid", pid)
-
-	// Buscar el proceso en la cola de bloqueados
+	// 2. Buscar en la cola de bloqueados y suspendidos.
+	// Para procesos que terminaron su I/O mientras estaban en SWAP.
 	pcb, index, found = models.QueueSuspBlocked.Find(func(pcb *models.PCB) bool {
-		return pcb.PID == uint(pid)
+		return pcb.PID == pid
 	})
 
 	if !found {
-		errorMessage = fmt.Sprintf("Proceso no encontrado en la cola de bloqueado-suspendido %d", pid)
-		//http.Error(writer, fmt.Sprintf("PID %d no está bloqueado-suspendido", pid), http.StatusNotFound)
+		errorMessage := fmt.Sprintf("Proceso %d no encontrado en ninguna cola de bloqueados (IO, Blocked, Suspended-Blocked).", pid)
 		return false, errorMessage
 	}
 
-	slog.Debug("Proceso encontrado en bloqueado-suspendido", "pcb", pcb)
-
-	// Eliminar de la cola de bloqueados
+	slog.Debug(fmt.Sprintf("Proceso %d desbloqueado de QueueSuspBlocked.", pid))
 	models.QueueSuspBlocked.Remove(index)
-	slog.Debug("Proceso eliminado de la cola de bloqueado-suspendido", "pid", pid)
 
-	// Cambiar estado y pasar a SUSPENDED_READY
+	// Cambiar estado y pasar a SUSPENDED_READY.
 	TransitionState(pcb, models.EstadoSuspendidoReady)
 	models.QueueSuspReady.Add(pcb)
 	slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
 
 	NotifyToMediumScheduler()
 
-	return found, errorMessage
+	return true, ""
 }

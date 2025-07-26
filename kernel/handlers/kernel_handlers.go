@@ -18,6 +18,9 @@ import (
 
 func ConnectIoHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
+
 		var device ioModel.Device
 		err := json.NewDecoder(request.Body).Decode(&device)
 
@@ -127,6 +130,9 @@ func GetCpuMapHandlers() func(http.ResponseWriter, *http.Request) {
 
 func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
+
 		slog.Warn("¡HANDLER 'FinishDeviceHandler' ACTIVADO POR UNA PETICIÓN!")
 		var req ioModel.DeviceResponse
 		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {

@@ -10,54 +10,75 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 )
 
-// ExecuteIO ahora recibe el pcb y la request. Su única misión es despachar la E/S o encolar el proceso.
 func ExecuteIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	// Guardamos los parámetros de la syscall en el PCB para usarlos si otro proceso termina su E/S.
-	pcb.LastSyscallParams = syscallRequest.Values
+	// Adquirimos el bloqueo para toda la operación atómica
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 
+	// 1. Mover el proceso de EXECUTING a BLOCKED
+	models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
+	models.QueueBlocked.Add(pcb)
+	TransitionState(pcb, models.EstadoBlocked) // Actualizar estado y métricas
+
+	// 2. Lógica para asignar dispositivo o poner en espera
+	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]
 
-	// 1. Busca si el tipo de dispositivo solicitado existe.
+	// ----> CÓDIGO CORREGIDO <----
+	// Primero, verifica que un dispositivo con ese nombre exista en el sistema.
 	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name
 	})
-
 	if !exists {
 		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", deviceName))
 		EndProcess(pcb, fmt.Sprintf("Dispositivo de I/O no encontrado: %s", deviceName))
 		return
 	}
+	// ----> FIN DE CORRECCIÓN <----
 
-	// 2. Busca una instancia LIBRE de ese dispositivo.
+	// Ahora, busca una instancia LIBRE de ese dispositivo.
 	device, deviceIndex, isFree := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name && d.IsFree
 	})
 
-	// 3. Si no hay ninguno libre, lo añade a la lista de espera del dispositivo.
-	//    El proceso ya está en BLOCKED, así que no hay que hacer nada más.
 	if !isFree {
+		// No hay dispositivo libre, poner en espera.
 		slog.Debug(fmt.Sprintf("Dispositivo %s ocupado, PID %d en espera", deviceName, pcb.PID))
 		helpers.AddPidForDevice(deviceName, int(pcb.PID))
 		return
 	}
 
-	// 4. Si hay un dispositivo libre, lo usa.
+	// Hay un dispositivo libre, asignarlo y despachar.
 	slog.Debug(fmt.Sprintf("Dispositivo %s libre, asignando a PID %d", deviceName, pcb.PID))
 	device.IsFree = false
 	device.PID = pcb.PID
 	err := models.ConnectedDeviceList.Set(deviceIndex, device)
+
+	// ----> CÓDIGO CORREGIDO <----
 	if err != nil {
 		slog.Error("Error al marcar el dispositivo como ocupado", "error", err)
 		EndProcess(pcb, "Error interno del Kernel")
 		return
 	}
+	// ----> FIN DE CORRECCIÓN <----
 
 	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
 	go DispatchIORequest(pcb.PID, sleepTime, device)
 }
 
 func ExecuteDUMP(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	// El proceso ya fue movido a BLOCKED por el planificador.
-	// Simplemente llamamos a DumpServices.
-	DumpServices(pcb.PID, pcb.Size)
+	// Adquirimos el bloqueo para la operación atómica
+	models.SchedulerMutex.Lock()
+
+	// 1. Mover el proceso de EXECUTING a BLOCKED
+	models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
+	models.QueueBlocked.Add(pcb)
+	TransitionState(pcb, models.EstadoBlocked)
+
+	// Liberamos el bloqueo ANTES de la operación de larga duración
+	models.SchedulerMutex.Unlock()
+
+	// 2. Lanzamos el servicio en una goroutine para no bloquear el kernel
+	//    mientras espera la respuesta del módulo Memoria.
+	go DumpServices(pcb.PID, pcb.Size)
 }

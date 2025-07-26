@@ -271,3 +271,30 @@ func MoveProcessToState(pid uint, nuevoEstado models.Estado, needIncrementPC boo
 
 	return removedPCB, true, nil
 }
+
+func TransitionState(pcb *models.PCB, newState models.Estado) {
+	oldState := pcb.EstadoActual
+
+	if oldState == newState && pcb.EstadoActual != models.EstadoExit {
+		slog.Warn(fmt.Sprintf("## (%d) El proceso ya está en el estado %s, no se realiza la transición.", pcb.PID, newState))
+		return
+	}
+
+	pcb.Mutex.Lock()
+	defer pcb.Mutex.Unlock()
+
+	// Actualiza tiempo sólo si UltimoCambio fue inicializado (no es cero)
+	if !pcb.UltimoCambio.IsZero() {
+		duration := time.Since(pcb.UltimoCambio)
+		pcb.MT[oldState] += duration
+	}
+	// Incrementa en 1 la cantidad de veces que el proceso estuvo en el estado anterior
+	pcb.ME[newState]++
+
+	//Log de cambio de estado
+	slog.Info(fmt.Sprintf("## (%d) Pasa del estado %s al estado %s", pcb.PID, oldState, newState))
+
+	//Registramos el cambio en las metricas
+	pcb.EstadoActual = newState
+	pcb.UltimoCambio = time.Now()
+}

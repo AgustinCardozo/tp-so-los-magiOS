@@ -79,6 +79,9 @@ func longTermScheduler() {
 }
 
 func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
+
 	success, err := requestMemorySpace(process.PID, process.Size)
 	if err != nil {
 		slog.Error("Error al contactar Memoria", "PID", process.PID, "error", err)

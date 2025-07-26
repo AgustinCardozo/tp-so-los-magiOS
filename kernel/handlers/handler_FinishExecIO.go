@@ -17,6 +17,8 @@ import (
 // y de iniciar la E/S para el siguiente proceso en espera, si lo hubiera.
 func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
 		var req ioModels.DeviceResponse
 		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {
 			http.Error(writer, "Request inválida", http.StatusBadRequest)

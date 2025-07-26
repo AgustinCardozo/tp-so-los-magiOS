@@ -9,9 +9,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
-
 	cpuModels "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
+	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 )
 
@@ -33,6 +33,9 @@ func StartShortTermScheduler() {
 // 1.Busca una CPU libre -> 2. aca un proceso de la cola de READY -> 3.Trnasiciona el estado a EXEC -> 4.Marca CPU como ocupada
 // 5. Ejecuta el proceso en otra Goroutine -> 6. Al finalizar el proceso (o ser interrumpido), libera la CPU
 func SelectToExecute() bool {
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
+
 	slog.Debug("Buscando CPU libre para ejecutar proceso...")
 	// Buscamos una CPU disponible para ejecutar nuestro proceso
 	cpu, ok := models.ConnectedCpuMap.GetFirstFree()
@@ -112,64 +115,52 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 }
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
-	result := ExecuteProcess(pcb, cpu)
+	result := ExecuteProcess(pcb, cpu) // Ejecuta en CPU y obtiene el resultado
+	
+	// Actualizar PC y métricas siempre
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
-	// Si el algoritmo escogido es SJF o SRT, se actualiza la ráfaga
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
 		pcb.RafagaReal = result.ExecutionTimeMs
-		// Est(n+1) = α * R(n) + (1 - α) * Est(n)
 		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
 	}
 	pcb.Mutex.Unlock()
 
+	// --- INICIO DE LA LÓGICA DE CONTROL CORREGIDA ---
+
+	// Manejar el resultado de la ejecución
 	switch result.StatusCodePCB {
+	case models.NeedExecuteSyscall:
+		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
+		// Las funciones de syscall (ExecuteIO, etc.) AHORA son responsables
+		// de mover el proceso de EXEC a BLOCKED de forma atómica.
+		if result.SyscallRequest.Type == "IO" {
+			ExecuteIO(pcb, result.SyscallRequest)
+		}
+		if result.SyscallRequest.Type == "DUMP_MEMORY" {
+			ExecuteDUMP(pcb, result.SyscallRequest)
+		}
+		// Una syscall de bloqueo termina la ráfaga. La CPU se liberará abajo.
+
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
 		EndProcess(pcb, "Finalización solicitada por el proceso")
-		if size := helpers.HasMoreThanOnePidWaiting(); size {
-			pidWaiting, _, isSuccess := helpers.GetAndRemoveAnyWaitingPid()
-			if isSuccess {
-				isSuccess, errorMessage := UnblockSyscallBlocked(uint(pidWaiting))
-				if !isSuccess {
-					slog.Error(errorMessage)
-					panic(errorMessage)
-				}
-			}
-		}
+		// La ráfaga termina. La CPU se liberará abajo.
 
-	case models.NeedReplan:
-		slog.Info(fmt.Sprintf("## (%d) - Replanificando, pasando a READY", pcb.PID))
+	case models.NeedReplan, models.NeedInterrupt:
+		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
+		// Es necesario mover el proceso de EXEC a READY de forma atómica.
+		models.SchedulerMutex.Lock()
+		models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
-
-	case models.NeedInterrupt:
-		slog.Info(fmt.Sprintf("## (%d) - Desalojado por algoritmo SJF/SRT, pasando a READY", pcb.PID))
-		TransitionState(pcb, models.EstadoReady)
-		AddProcessToReady(pcb)
-
-	case models.NeedExecuteSyscall:
-		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
-
-		// 1. Mover el proceso a BLOCKED de forma síncrona.
-		_, _, err := MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
-		if err != nil {
-			slog.Error("Error crítico al mover proceso a BLOCKED antes de IO", "pid", pcb.PID, "error", err)
-			EndProcess(pcb, "Error interno del planificador")
-			break // Salimos del switch
-		}
-
-		// 2. Lanzar la operación de larga duración en una gorutina.
-		if result.SyscallRequest.Type == "IO" {
-			go ExecuteIO(pcb, result.SyscallRequest)
-		}
-
-		if result.SyscallRequest.Type == "DUMP_MEMORY" {
-			go ExecuteDUMP(pcb, result.SyscallRequest)
-		}
+		models.SchedulerMutex.Unlock()
+		// La ráfaga termina. La CPU se liberará abajo.
 	}
 
-	// Liberar CPU. Esto se ejecuta inmediatamente después del cambio de estado.
+	// Esta es la ÚNICA salida de la función. Se ejecuta para CUALQUIER caso.
+	// Libera la CPU y notifica al planificador que una CPU está libre y que
+	// debe re-evaluar la cola de listos.
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
 	NotifyToReady()
 }
@@ -212,32 +203,6 @@ func ExecuteProcess(pcb *models.PCB, cpu cpuModels.CpuN) models.PCBExecuteReques
 }
 
 // Actualiza el estado de un proceso, su LOG y sus metricas.
-func TransitionState(pcb *models.PCB, newState models.Estado) {
-	oldState := pcb.EstadoActual
-
-	if oldState == newState && pcb.EstadoActual != models.EstadoExit {
-		slog.Warn(fmt.Sprintf("## (%d) El proceso ya está en el estado %s, no se realiza la transición.", pcb.PID, newState))
-		return
-	}
-
-	pcb.Mutex.Lock()
-	defer pcb.Mutex.Unlock()
-
-	// Actualiza tiempo sólo si UltimoCambio fue inicializado (no es cero)
-	if !pcb.UltimoCambio.IsZero() {
-		duration := time.Since(pcb.UltimoCambio)
-		pcb.MT[oldState] += duration
-	}
-	// Incrementa en 1 la cantidad de veces que el proceso estuvo en el estado anterior
-	pcb.ME[newState]++
-
-	//Log de cambio de estado
-	slog.Info(fmt.Sprintf("## (%d) Pasa del estado %s al estado %s", pcb.PID, oldState, newState))
-
-	//Registramos el cambio en las metricas
-	pcb.EstadoActual = newState
-	pcb.UltimoCambio = time.Now()
-}
 
 func StartSuspensionTimer(pcb *models.PCB) {
 	slog.Debug("Timer iniciado para posible suspensión de proceso", "PID", pcb.PID)
@@ -289,6 +254,39 @@ func AddProcessToReady(pcb *models.PCB) {
 
 		NotifyToReady()
 	}
+}
+
+// Nueva función para manejar la lógica del dispositivo
+func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
+	// Adquirimos el bloqueo solo para interactuar con la lista de dispositivos
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
+
+	pcb.LastSyscallParams = syscallRequest.Values
+	deviceName := syscallRequest.Values[0]
+
+	// ... (lógica para verificar si el dispositivo existe) ...
+
+	device, deviceIndex, isFree := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return deviceName == d.Name && d.IsFree
+	})
+
+	if !isFree {
+		slog.Debug(fmt.Sprintf("Dispositivo %s ocupado, PID %d en espera", deviceName, pcb.PID))
+		helpers.AddPidForDevice(deviceName, int(pcb.PID))
+		return
+	}
+
+	// Hay un dispositivo libre, asignarlo y despachar.
+	slog.Debug(fmt.Sprintf("Dispositivo %s libre, asignando a PID %d", deviceName, pcb.PID))
+	device.IsFree = false
+	device.PID = pcb.PID
+	err := models.ConnectedDeviceList.Set(deviceIndex, device)
+	if err != nil { /* ... manejo de error ... */
+	}
+
+	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
+	go DispatchIORequest(pcb.PID, sleepTime, device)
 }
 
 func NotifyToReady() {
