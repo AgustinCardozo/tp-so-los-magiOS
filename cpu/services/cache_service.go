@@ -294,7 +294,7 @@ func (cache *PageCache) RemoveProcessFromCache(pid uint) {
 	defer cache.Mutex.Unlock()
 
 	if !IsEnabled() {
-		slog.Error(fmt.Sprintf("Se intento de desalojar proceso %d de caché deshabilitada. Operación ignorada.", pid))
+		slog.Debug(fmt.Sprintf("Se intento desalojar proceso %d de caché deshabilitada. Operación ignorada.", pid))
 		return
 	}
 
