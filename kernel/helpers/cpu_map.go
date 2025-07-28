@@ -55,25 +55,12 @@ func (sMap *CpuMap) GetFirstFree() (*models.CpuN, bool) {
 	sMap.mx.Lock()
 	defer sMap.mx.Unlock()
 
-	// LOG DE DEPURACIÓN AÑADIDO
-	slog.Info("--- GetFirstFree ---", "Buscando CPU libre. CPUs conectadas", sMap.M)
-
-	for key, cpu := range sMap.M {
-
-		// LOG DE DEPURACIÓN AÑADIDO
-		slog.Info("--- GetFirstFree ---", "Revisando CPU", "ID", key, "Está Libre?", cpu.IsFree)
-
+	for _, cpu := range sMap.M {
 		if cpu.IsFree {
 			cpu.IsFree = false // Marcar como ocupada
-
-			// LOG DE DEPURACIÓN AÑADIDO
-			slog.Info("--- GetFirstFree ---", "CPU encontrada y marcada como ocupada", "ID", key)
 			return cpu, true
 		}
 	}
-
-	// LOG DE DEPURACIÓN AÑADIDO
-	slog.Info("--- GetFirstFree ---", "No se encontró ninguna CPU libre.")
 	return nil, false
 }
 func (sMap *CpuMap) MarkAsFree(id string) {

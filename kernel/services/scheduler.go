@@ -117,12 +117,6 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	}
 	TransitionState(process, models.EstadoReady)
 	AddProcessToReady(process)
-
-	// Le mandamos una señal al PCP que notifica que hay un proceso en ready, si ya tiene la señal en 1 no hacemos nada.
-	//select {
-	//case models.NotifyReady <- 1:
-	//default:
-	//}
 	NotifyToReady()
 }
 

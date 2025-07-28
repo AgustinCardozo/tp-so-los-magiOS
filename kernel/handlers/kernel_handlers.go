@@ -133,14 +133,12 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 		models.SchedulerMutex.Lock()
 		defer models.SchedulerMutex.Unlock()
 
-		slog.Warn("¡HANDLER 'FinishDeviceHandler' ACTIVADO POR UNA PETICIÓN!")
 		var req ioModel.DeviceResponse
 		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {
 			http.Error(writer, "Request inválida", http.StatusBadRequest)
 			return
 		}
 
-		// Asegurarnos de que la razón sea la desconexión
 		if req.Reason != "KILL" {
 			writer.WriteHeader(http.StatusOK)
 			return
@@ -148,15 +146,14 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 
 		slog.Warn("Señal de desconexión recibida del dispositivo.", "device_name", req.Name, "port", req.Port)
 
-		// 1. Buscar el dispositivo para saber qué PID lo estaba usando ANTES de eliminarlo.
+		// 1. Buscar el dispositivo para saber qué PID lo estaba usando.
 		device, _, found := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 			return d.Port == req.Port
 		})
 
+		// 2. Si un proceso lo estaba usando, finalizarlo usando el servicio EndProcess.
 		if found && !device.IsFree {
-			// 2. Si un proceso estaba usando el dispositivo, moverlo a EXIT.
-			slog.Info("Finalizando proceso que estaba usando el dispositivo desconectado", "pid", device.PID)
-			services.MoveProcessToState(device.PID, models.EstadoExit, false)
+			services.EndProcessByPID(device.PID, fmt.Sprintf("Dispositivo %s desconectado durante uso", device.Name))
 		}
 
 		// 3. Remover el dispositivo de la lista de conectados.
@@ -164,29 +161,28 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 			return d.Port == req.Port
 		})
 
-		// 4. Verificar si quedan otras instancias de este dispositivo.
-		remainingDevices := models.ConnectedDeviceList.FindAll(func(d ioModel.Device) bool {
+		// 4. Verificar si quedan otras instancias del dispositivo.
+		_, _, remainingInstanceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 			return d.Name == req.Name
 		})
 
-		// 5. Si era el último, finalizar a TODOS los procesos que lo esperaban.
-		if remainingDevices.Size() == 0 {
-			slog.Warn("Era la última instancia del dispositivo. Finalizando todos los procesos en espera...", "device_name", req.Name)
+		// 5. Si era el último, finalizar SÓLO a los procesos que están en BLOCKED esperando.
+		if !remainingInstanceFound {
+			slog.Warn("Era la última instancia del dispositivo. Finalizando todos los procesos huérfanos...", "device_name", req.Name)
 
 			waitingPids, pidsFound := helpers.GetPidsForDevice(req.Name)
 			if pidsFound {
 				for _, pid := range waitingPids {
 					slog.Info("Finalizando proceso huérfano en espera", "pid", pid)
-					services.MoveProcessToState(uint(pid), models.EstadoExit, false)
+					services.EndProcessByPID(uint(pid), fmt.Sprintf("Dispositivo %s ya no existe en el sistema", req.Name))
 				}
-				// Limpiamos la lista de espera para este dispositivo.
+				// Limpiamos la lista de espera DESPUÉS de haber procesado a todos los PIDs.
 				helpers.RemoveDeviceFromWaiting(req.Name)
 			}
 		}
-		// ... (lógica para remover dispositivo y finalizar PCBs) ...
-		if req.Reason == "KILL" {
-			services.StartLongTermScheduler()
-		}
+
+		// 6. Notificar al planificador de largo plazo para que procese las finalizaciones.
+		services.StartLongTermScheduler()
 		writer.WriteHeader(http.StatusOK)
 	}
 }

@@ -91,8 +91,6 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 			slog.Debug("No hay más procesos esperando por este dispositivo.", "device_name", req.Name)
 		}
 
-		// Notificamos al planificador de corto plazo por si un proceso pasó a READY.
-		services.NotifyToReady()
 		writer.WriteHeader(http.StatusOK)
 	}
 }

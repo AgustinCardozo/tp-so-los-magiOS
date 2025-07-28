@@ -19,12 +19,15 @@ import (
 func StartShortTermScheduler() {
 	for {
 		<-models.NotifyReady // Espera bloqueado hasta recibir señal
-		for models.QueueReady.Size() > 0 {
-			ok := SelectToExecute()
-			if !ok {
-				slog.Debug("No se pudo seleccionar ningún proceso para ejecutar.")
-				break // Si no hay CPU libre, salgo del for interno y espero nueva señal
+		if models.PlanningMutex.TryLock() {
+			// Bucle para llenar todas las CPUs libres
+			for models.QueueReady.Size() > 0 {
+				ok := SelectToExecute()
+				if !ok {
+					break
+				}
 			}
+			models.PlanningMutex.Unlock() // Liberamos cuando terminamos la ola.
 		}
 	}
 }
@@ -85,7 +88,7 @@ func SelectToExecute() bool {
 	}
 
 	// LOG DE DEPURACIÓN AÑADIDO
-	slog.Info("--- SelectToExecute ---", "Decidiendo qué ejecutar. Cola READY actual", models.QueueReady.GetAll())
+	//slog.Info("--- SelectToExecute ---", "Decidiendo qué ejecutar. Cola READY actual", models.QueueReady.GetAll())
 
 	pcb, err := models.QueueReady.Get(0)
 
@@ -119,8 +122,12 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu) // Ejecuta en CPU y obtiene el resultado
+	// Adquirimos el lock para asegurar que toda la transición de estado,
+	// la liberación de la CPU y la notificación al planificador sean una operación atómica.
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 
-	// Actualizar PC y métricas siempre
+	// Actualizar PC y métricas (dentro del lock para consistencia)
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
@@ -133,35 +140,26 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	switch result.StatusCodePCB {
 	case models.NeedExecuteSyscall:
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
-		// Las funciones de syscall (ExecuteIO, etc.) AHORA son responsables
-		// de mover el proceso de EXEC a BLOCKED de forma atómica.
 		if result.SyscallRequest.Type == "IO" {
 			ExecuteIO(pcb, result.SyscallRequest)
 		}
 		if result.SyscallRequest.Type == "DUMP_MEMORY" {
 			ExecuteDUMP(pcb, result.SyscallRequest)
 		}
-		// Una syscall de bloqueo termina la ráfaga. La CPU se liberará abajo.
 
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
 		EndProcess(pcb, "Finalización solicitada por el proceso")
-		// La ráfaga termina. La CPU se liberará abajo.
 
 	case models.NeedReplan, models.NeedInterrupt:
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
-		// Es necesario mover el proceso de EXEC a READY de forma atómica.
-		models.SchedulerMutex.Lock()
 		models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
-		models.SchedulerMutex.Unlock()
-		// La ráfaga termina. La CPU se liberará abajo.
 	}
 
 	// Esta es la ÚNICA salida de la función. Se ejecuta para CUALQUIER caso.
-	// Libera la CPU y notifica al planificador que una CPU está libre y que
-	// debe re-evaluar la cola de listos.
+	// Liberar la CPU y notificar al planificador ahora es parte de la operación atómica.
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
 	NotifyToReady()
 }
@@ -236,12 +234,12 @@ func AddProcessToReady(pcb *models.PCB) {
 	switch models.KernelConfig.SchedulerAlgorithm {
 	case "FIFO":
 		// LOG DE DEPURACIÓN AÑADIDO
-		slog.Info("--- AddProcessToReady ---", "PID a agregar", pcb.PID, "Cola READY ANTES", models.QueueReady.GetAll())
+		//slog.Info("--- AddProcessToReady ---", "PID a agregar", pcb.PID, "Cola READY ANTES", models.QueueReady.GetAll())
 
 		models.QueueReady.Add(pcb)
 
 		// LOG DE DEPURACIÓN AÑADIDO
-		slog.Info("--- AddProcessToReady ---", "PID agregado", pcb.PID, "Cola READY DESPUÉS", models.QueueReady.GetAll())
+		//slog.Info("--- AddProcessToReady ---", "PID agregado", pcb.PID, "Cola READY DESPUÉS", models.QueueReady.GetAll())
 
 	case "SJF", "SRT": // Inserto ordenadamente en la cola READY, ordenada por Rafaga ascendente
 		procesoInsertado := false

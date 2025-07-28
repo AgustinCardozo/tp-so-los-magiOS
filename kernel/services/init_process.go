@@ -51,6 +51,7 @@ func InitProcess(pseudocodeFile string, processSize int, additionalArgs []string
 	}
 
 	TransitionState(pcb, models.EstadoNew)
+	pcb.ME[models.EstadoNew] = 1
 
 	models.QueueNew.Add(pcb)
 

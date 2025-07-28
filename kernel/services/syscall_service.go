@@ -11,38 +11,30 @@ import (
 )
 
 func ExecuteIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	// Adquirimos el bloqueo para toda la operación atómica
-	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
+	// Parámetros de la syscall
+	pcb.LastSyscallParams = syscallRequest.Values
+	deviceName := syscallRequest.Values[0]
 
-	// 1. Mover el proceso de EXECUTING a BLOCKED
+	// 1. PRIMERO, verificar si el dispositivo existe ANTES de cualquier cambio de estado.
+	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return deviceName == d.Name
+	})
+
+	if !exists {
+		slog.Error(fmt.Sprintf("Dispositivo de IO '%s' no encontrado en el sistema. Finalizando proceso.", deviceName), "PID", pcb.PID)
+		EndProcess(pcb, fmt.Sprintf("Intento de uso de dispositivo inexistente: %s", deviceName))
+		return
+	}
+
+	// 2. Mover el proceso de EXECUTING a BLOCKED
 	models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
 	models.QueueBlocked.Add(pcb)
 	TransitionState(pcb, models.EstadoBlocked) // Actualizar estado y métricas
 
-	// 2. Lógica para asignar dispositivo o poner en espera
-	pcb.LastSyscallParams = syscallRequest.Values
-	deviceName := syscallRequest.Values[0]
+	slog.Info(fmt.Sprintf("## (%d) - Bloqueado por IO: %s", pcb.PID, deviceName))
 
-	// Primero, verifica que un dispositivo con ese nombre exista en el sistema.
-	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-		return deviceName == d.Name
-	})
-	if !exists {
-		slog.Error(fmt.Sprintf("No se encontro al dispositivo %s", deviceName))
-
-		// 1. Ya que lo movimos a BLOCKED, lo sacamos de ahí para pasarlo a EXIT.
-		models.QueueBlocked.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
-
-		// 2. Lo añadimos a la cola de finalizados.
-		models.QueueExit.Add(pcb)
-		TransitionState(pcb, models.EstadoExit)
-
-		// 3. Notificamos al planificador de largo plazo para que procese la finalización.
-		StartLongTermScheduler()
-		return
-	}
-	// Ahora, busca una instancia LIBRE de ese dispositivo.
+	// 3. Lógica para asignar dispositivo o poner en espera
+	// Busca una instancia LIBRE de ese dispositivo.
 	device, deviceIndex, isFree := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name && d.IsFree
 	})
@@ -60,29 +52,23 @@ func ExecuteIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	device.PID = pcb.PID
 	err := models.ConnectedDeviceList.Set(deviceIndex, device)
 
-	// ----> CÓDIGO CORREGIDO <----
 	if err != nil {
 		slog.Error("Error al marcar el dispositivo como ocupado", "error", err)
-		EndProcess(pcb, "Error interno del Kernel")
+		// Si falla, revertimos moviendo el proceso a EXIT.
+		EndProcess(pcb, "Error interno del Kernel al asignar dispositivo")
 		return
 	}
-	// ----> FIN DE CORRECCIÓN <----
 
 	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
 	go DispatchIORequest(pcb.PID, sleepTime, device)
 }
 
 func ExecuteDUMP(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	// Adquirimos el bloqueo para la operación atómica
-	models.SchedulerMutex.Lock()
 
 	// 1. Mover el proceso de EXECUTING a BLOCKED
 	models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
 	models.QueueBlocked.Add(pcb)
 	TransitionState(pcb, models.EstadoBlocked)
-
-	// Liberamos el bloqueo ANTES de la operación de larga duración
-	models.SchedulerMutex.Unlock()
 
 	// 2. Lanzamos el servicio en una goroutine para no bloquear el kernel
 	//    mientras espera la respuesta del módulo Memoria.

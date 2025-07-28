@@ -120,3 +120,4 @@ var NotifyLongScheduler = make(chan int, 1)
 var NotifyMediumScheduler = make(chan int, 1)
 var Done = make(chan bool)
 var SchedulerMutex sync.Mutex
+var PlanningMutex sync.Mutex

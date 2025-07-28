@@ -31,7 +31,8 @@ func DispatchIORequest(pid uint, timeSleep int, device ioModel.Device) error {
 	// Si DoRequest devuelve un error, el dispositivo está caído.
 	if err != nil {
 		slog.Error(fmt.Sprintf("Error de conexión con dispositivo de IO %s", device.Name), "pid", pid, "error", err)
-
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
 		// Finalizamos el proceso que intentaba usar el dispositivo caído.
 		pcb, _, found := FindPCBInAnyQueue(pid)
 		if found && pcb.EstadoActual == models.EstadoBlocked {
@@ -89,12 +90,6 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 }
 
 func EndProcess(pcb *models.PCB, reason string) {
-	slog.Debug(fmt.Sprintf("[%d] Finaliza el proceso - Motivo: %s", pcb.PID, reason))
-
-	// Adquirimos el bloqueo para que la transición a EXIT sea atómica.
-	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
-
 	_, _, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
 
 	if err != nil {
@@ -161,10 +156,9 @@ func DumpServices(pid uint, size int) {
 
 	if err != nil || response.StatusCode != 200 {
 		slog.Error(fmt.Sprintf("error: %v", err))
-		pcb, _, found := FindPCBInAnyQueue(pid)
-		if found {
-			EndProcess(pcb, "Error en DUMP_MEMORY")
-		}
+		models.SchedulerMutex.Lock()
+		EndProcessByPID(pid, "Error en DUMP_MEMORY")
+		models.SchedulerMutex.Unlock()
 		return
 	}
 
@@ -216,9 +210,10 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 
 	if found {
 		models.QueueBlocked.Remove(index)
-		slog.Debug(fmt.Sprintf("Proceso %d terminó I/O y es removido de QueueIO.", pid))
+		slog.Info(fmt.Sprintf("## (%d) finalizó IO y pasa a READY", pid))
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
+		NotifyToReady()
 		return true, ""
 	}
 
@@ -244,4 +239,16 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 	NotifyToMediumScheduler()
 
 	return true, ""
+}
+
+// EndProcessByPID busca un proceso por su PID y lo envía a EXIT.
+// Es un wrapper seguro para ser llamado desde handlers.
+func EndProcessByPID(pid uint, reason string) {
+	pcb, _, found := FindPCBInAnyQueue(pid)
+	if !found {
+		slog.Warn("Se intentó finalizar un proceso que ya no existe.", "pid", pid, "reason", reason)
+		return
+	}
+	// Llama a la función EndProcess existente que ya maneja la lógica correctamente.
+	EndProcess(pcb, reason)
 }

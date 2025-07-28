@@ -21,31 +21,30 @@ func GetProcess(pid uint) *models.PCB {
 	return pcb
 }
 
-// FindPCBInAnyQueue busca un PCB con el PID dado en cualquiera de las colas de planificación.
-// Retorna el PCB encontrado, un puntero a la cola donde se encontró y un booleano indicando si fue encontrado.
-// Si el PCB no se encuentra, retorna un PCB vacío, nil y false.
+// Busca un PCB y devuelve el PCB y la cola donde se encontró.
 func FindPCBInAnyQueue(pid uint) (*models.PCB, *list.ArrayList[*models.PCB], bool) {
-	queuesToSearch := []*list.ArrayList[*models.PCB]{
-		models.QueueNew,
-		models.QueueReady,
-		models.QueueExec,
-		models.QueueBlocked,
-		models.QueueSuspReady,
-		models.QueueSuspBlocked,
-		models.QueueExit,
+	queuesToSearch := []struct {
+		queue *list.ArrayList[*models.PCB]
+	}{
+		{models.QueueNew},
+		{models.QueueReady},
+		{models.QueueExec},
+		{models.QueueBlocked},
+		{models.QueueSuspReady},
+		{models.QueueSuspBlocked},
+		{models.QueueExit},
 	}
 
-	for _, queue := range queuesToSearch {
-		pcb, _, found := queue.Find(func(p *models.PCB) bool {
-			return p.PID == pid
-		})
-		if found {
-			slog.Debug("Kernel: PCB encontrado en cola", "pid", pid, slog.Any("queue", queue))
-			return pcb, queue, true
+	for _, q := range queuesToSearch {
+		// Itera directamente sobre los items, ya que estamos en un contexto seguro
+		items := q.queue.GetAll() // Esto ahora solo copia el slice
+		for _, pcb := range items {
+			if pcb.PID == pid {
+				return pcb, q.queue, true
+			}
 		}
 	}
 
-	slog.Debug("Kernel: PCB no encontrado en ninguna cola", "pid", pid)
 	return nil, nil, false
 }
 
@@ -162,139 +161,83 @@ func AddProcessToQueue(pid uint, estado models.Estado) (bool, error) {
 	return true, nil
 }
 
-// MoveProcessToState busca un PCB por su PID, lo remueve de su cola actual
-// y lo añade a la cola correspondiente a su NewEstado.
-// Retorna el PCB actualizado, un booleano indicando si la operación fue exitosa,
-// y un error si ocurre algún problema.
+// MoveProcessToState mueve un PCB de su cola actual a la cola del nuevo estado.
+// ESTA FUNCIÓN ES AHORA ATÓMICA Y EFICIENTE.
+// ASUME QUE EL SchedulerMutex YA ESTÁ BLOQUEADO POR QUIEN LA LLAMA.
 func MoveProcessToState(pid uint, nuevoEstado models.Estado, needIncrementPC bool) (*models.PCB, bool, error) {
-	// 1. Encontrar el PCB en cualquiera de las colas
 	pcbToMove, currentQueue, found := FindPCBInAnyQueue(pid)
 	if !found {
-		slog.Warn("Kernel: Intento de mover PCB no encontrado",
-			"pid", pid, slog.String("new_estado", string(nuevoEstado)))
-		return &models.PCB{}, false, fmt.Errorf("proceso con PID %d no encontrado en ninguna cola", pid)
+		slog.Warn("Kernel: Intento de mover PCB no encontrado", "pid", pid, "new_estado", string(nuevoEstado))
+		return nil, false, fmt.Errorf("proceso con PID %d no encontrado en ninguna cola", pid)
 	}
 
-	// 2. Validar que el nuevo estado sea diferente al actual (opcional, pero útil)
 	if pcbToMove.EstadoActual == nuevoEstado {
-		slog.Warn("Kernel: Intento de mover PCB a su mismo estado actual",
-			"pid", pid, slog.String("estado", string(nuevoEstado)))
-		return pcbToMove, true, fmt.Errorf("el proceso %d ya se encuentra en el estado %s", pid, nuevoEstado)
+		slog.Warn("Kernel: Intento de mover PCB a su mismo estado actual", "pid", pid, "estado", string(nuevoEstado))
+		// No es un error, simplemente no hay nada que hacer.
+		return pcbToMove, true, nil
 	}
 
-	slog.Debug(fmt.Sprintf("Kernel: Moviendo PCB %d de %s a %s.",
-		pid, pcbToMove.EstadoActual, nuevoEstado))
-
-	// 3. Remover el PCB de su cola actual
-	// Asumo que tu ArrayList.Remove() también es concurrente-seguro.
-	removedPCB, index, _ := currentQueue.Find(func(p *models.PCB) bool {
+	// 1. Remover el PCB de su cola actual.
+	// La operación es segura porque estamos dentro de la protección del SchedulerMutex.
+	currentQueue.RemoveWhere(func(p *models.PCB) bool {
 		return p.PID == pid
 	})
-	if index == -1 {
-		// Esto no debería pasar si FindPCBInAnyQueue lo encontró y el mutex está bien
-		slog.Error("Kernel: Fallo al remover PCB de su cola actual después de encontrarlo",
-			"pid", pid) // Asumiendo que Queue tiene Name
-		return &models.PCB{}, false, fmt.Errorf("error interno: no se pudo remover PCB %d de la cola", pid)
-	}
 
-	currentQueue.Remove(index)
+	// 2. Actualizar el estado y las métricas del PCB.
+	TransitionState(pcbToMove, nuevoEstado)
 
-	// Puedes actualizar otros campos aquí si la transición lo requiere
-	// Por ejemplo, si pasa a READY, quizás resetear algún contador de CPU.
-
-	// 4. Determinar la cola de destino y añadir el PCB
-	var targetQueue *list.ArrayList[*models.PCB]
-	var targetQueueName string
-
+	// 3. Añadir el PCB a la cola de destino.
 	switch nuevoEstado {
-	case models.EstadoNew:
-		targetQueue = models.QueueNew
-		targetQueueName = "QueueNew"
 	case models.EstadoReady:
-		targetQueue = models.QueueReady
-		targetQueueName = "QueueReady"
+		AddProcessToReady(pcbToMove)
+	case models.EstadoNew:
+		models.QueueNew.Add(pcbToMove)
 	case models.EstadoExecuting:
-		// ¡Cuidado aquí! Si ya hay un proceso en EXEC, esto puede ser un error.
-		// Tu planificador debería manejar la transición a EXEC de forma exclusiva.
-		// Por simplicidad, lo añadimos, pero ten en cuenta la lógica de tu simulador.
-		if models.QueueExec.Size() > 0 {
-			slog.Warn("Kernel: Ya hay un proceso en QueueExec. Añadiendo PCB %d de todas formas.", "pid", pid)
-			// Podrías añadir lógica aquí para "desalojar" al PCB actual de EXEC.
-		}
-		targetQueue = models.QueueExec
-		targetQueueName = "QueueExec"
+		models.QueueExec.Add(pcbToMove)
 	case models.EstadoBlocked:
-		targetQueue = models.QueueBlocked
-		targetQueueName = "QueueBlocked"
+		models.QueueBlocked.Add(pcbToMove)
 	case models.EstadoSuspendidoReady:
-		targetQueue = models.QueueSuspReady
-		targetQueueName = "QueueSuspReady"
+		models.QueueSuspReady.Add(pcbToMove)
 	case models.EstadoSuspendidoBlocked:
-		targetQueue = models.QueueSuspBlocked
-		targetQueueName = "QueueSuspBlocked"
+		models.QueueSuspBlocked.Add(pcbToMove)
 	case models.EstadoExit:
-		targetQueue = models.QueueExit
-		targetQueueName = "QueueExit"
+		models.QueueExit.Add(pcbToMove)
 	default:
-		// Si el nuevo estado es inválido, deberíamos devolver el PCB a su cola original
-		// o manejarlo como un error irrecuperable.
-		// Por ahora, lo dejamos fuera y retornamos un error.
-		currentQueue.Add(removedPCB) // Intenta devolverlo
-		slog.Error("Kernel: Intento de mover PCB a un estado desconocido",
-			"pid", pid, slog.String("new_estado", string(nuevoEstado)))
-		return &models.PCB{}, false, fmt.Errorf("estado de destino inválido: %s", nuevoEstado)
+		// En caso de un estado inválido, revertimos la operación para no perder el PCB.
+		currentQueue.Add(pcbToMove)
+		slog.Error("Kernel: Intento de mover PCB a un estado desconocido, revirtiendo.", "pid", pid, "estado_desconocido", string(nuevoEstado))
+		return nil, false, fmt.Errorf("estado de destino inválido: %s", nuevoEstado)
 	}
 
-	//Actualizo el estado del PCB
-	TransitionState(removedPCB, nuevoEstado)
+	slog.Debug("Kernel: PCB movido exitosamente.", "pid", pid, "destino", string(nuevoEstado))
 
-	if targetQueueName == "QueueReady" {
-		AddProcessToReady(removedPCB)
-		//if needIncrementPC {
-		//	removedPCB.PC++
-		//	index = findProcessIndexByPID(targetQueue, removedPCB.PID)
-		//	err := targetQueue.Set(index, removedPCB)
-		//
-		//	if err != nil {
-		//		slog.Error("error: %v", err)
-		//		panic(err)
-		//	}
-		//}
-	} else {
-		targetQueue.Add(removedPCB)
-	}
-
-	slog.Debug(fmt.Sprintf("Kernel: PCB %d movido exitosamente a %s.",
-		pid, targetQueueName),
-		"pid", pid,
-		slog.String("destino", targetQueueName))
-
-	return removedPCB, true, nil
+	return pcbToMove, true, nil
 }
 
 func TransitionState(pcb *models.PCB, newState models.Estado) {
 	oldState := pcb.EstadoActual
 
 	if oldState == newState && pcb.EstadoActual != models.EstadoExit {
-		slog.Warn(fmt.Sprintf("## (%d) El proceso ya está en el estado %s, no se realiza la transición.", pcb.PID, newState))
 		return
 	}
 
 	pcb.Mutex.Lock()
 	defer pcb.Mutex.Unlock()
 
-	// Actualiza tiempo sólo si UltimoCambio fue inicializado (no es cero)
-	if !pcb.UltimoCambio.IsZero() {
-		duration := time.Since(pcb.UltimoCambio)
-		pcb.MT[oldState] += duration
+	// Solo actualizamos las métricas si venimos de un estado anterior válido.
+	if oldState != "" {
+		// Actualiza el tiempo transcurrido en el estado anterior.
+		if !pcb.UltimoCambio.IsZero() {
+			duration := time.Since(pcb.UltimoCambio)
+			pcb.MT[oldState] += duration
+		}
+		// Incrementa el contador de entradas para el nuevo estado.
+		pcb.ME[newState]++
 	}
-	// Incrementa en 1 la cantidad de veces que el proceso estuvo en el estado anterior
-	pcb.ME[newState]++
 
-	//Log de cambio de estado
 	slog.Info(fmt.Sprintf("## (%d) Pasa del estado %s al estado %s", pcb.PID, oldState, newState))
 
-	//Registramos el cambio en las metricas
+	// Finalmente, actualizamos el estado y el timestamp del cambio.
 	pcb.EstadoActual = newState
 	pcb.UltimoCambio = time.Now()
 }
