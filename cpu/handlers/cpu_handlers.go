@@ -35,7 +35,7 @@ func ExecuteProcessHandler(cpuConfig *models.Config) func(http.ResponseWriter, *
 		var isFinished, isBlocked, isSyscall bool = false, false, false
 		var syscallRequest kernelModel.SyscallRequest
 
-		// 1. INICIAMOS EL CRONÓMETRO
+		// 1. INICIAMOS EL CRONÓMETRO del tiempo de ejecución usado en SJF y SRT
 		startTime := time.Now()
 
 		models.InterruptControl.PID = int(instructionRequest.Pid)

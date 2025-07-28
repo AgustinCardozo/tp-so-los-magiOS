@@ -89,15 +89,28 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 	}
 }
 
-func EndProcess(pcb *models.PCB, reason string) {
+// endProcess_unsafe mueve un proceso a EXIT sin notificar al planificador.
+// Asume que SchedulerMutex ya está bloqueado por quien la llama.
+func endProcess_unsafe(pcb *models.PCB, reason string) {
 	_, _, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
-
 	if err != nil {
 		slog.Error(fmt.Sprintf("No se pudo mover el proceso <%d> a EXIT", pcb.PID), "error", err)
+	}
+}
+
+// EndProcess es la forma segura y pública de finalizar un proceso desde un contexto sin lock.
+// Bloquea el mutex, mueve el proceso y notifica al Planificador de Largo Plazo.
+func EndProcess(pcb *models.PCB, reason string) {
+	models.SchedulerMutex.Lock()
+	_, _, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
+	models.SchedulerMutex.Unlock() // Se libera el lock inmediatamente después de la operación crítica.
+
+	if err != nil {
+		// El PCB no se pudo mover, no hay nada que notificar.
 		return
 	}
 
-	// Notificamos al planificador de largo plazo que hay un proceso en EXIT para procesar.
+	// Se notifica al planificador DESPUÉS de haber liberado el mutex.
 	StartLongTermScheduler()
 }
 
@@ -203,6 +216,8 @@ func FinishDevice(port int) (bool, int) {
 }
 
 func UnblockSyscallBlocked(pid uint) (bool, string) {
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 	// 1. Prioridad: Buscar en la cola de bloqueados
 	pcb, index, found := models.QueueBlocked.Find(func(pcb *models.PCB) bool {
 		return pcb.PID == pid

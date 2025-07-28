@@ -122,18 +122,27 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu) // Ejecuta en CPU y obtiene el resultado
-	// Adquirimos el lock para asegurar que toda la transición de estado,
-	// la liberación de la CPU y la notificación al planificador sean una operación atómica.
+	// Flags para decidir a qué planificadores notificar DESPUÉS de liberar el lock.
+	var notifyLTS bool = false
+
+	// Se adquiere el lock principal para modificar el estado del sistema de forma segura.
 	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
 
 	// Actualizar PC y métricas (dentro del lock para consistencia)
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
-		pcb.RafagaReal = result.ExecutionTimeMs
-		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
+		// Siempre se acumula el tiempo que estuvo efectivamente en la CPU
+		pcb.RafagaReal += result.ExecutionTimeMs
+		// ¡La estimación de la *próxima* ráfaga solo se recalcula si el proceso cede la CPU voluntariamente (por IO o EXIT).
+		if result.StatusCodePCB == models.NeedExecuteSyscall || result.StatusCodePCB == models.NeedFinish {
+			// Ahora que la ráfaga terminó, usamos la RafagaReal acumulada para la nueva estimación
+			pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
+			// Y reseteamos el contador de la ráfaga real para la próxima vez que entre a EXEC
+			pcb.RafagaReal = 0
+		}
 	}
+
 	pcb.Mutex.Unlock()
 
 	// Manejar el resultado de la ejecución
@@ -149,7 +158,10 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
-		EndProcess(pcb, "Finalización solicitada por el proceso")
+		// Se usa la versión _unsafe porque ya tenemos el lock.
+		endProcess_unsafe(pcb, "Finalización solicitada por el proceso")
+		// Se marca la necesidad de notificar al Planificador de Largo Plazo.
+		notifyLTS = true
 
 	case models.NeedReplan, models.NeedInterrupt:
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
@@ -158,10 +170,15 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		AddProcessToReady(pcb)
 	}
 
-	// Esta es la ÚNICA salida de la función. Se ejecuta para CUALQUIER caso.
-	// Liberar la CPU y notificar al planificador ahora es parte de la operación atómica.
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
+	models.SchedulerMutex.Unlock()
+	// Notificaciones seguras: Se realizan después de que el lock ha sido liberado para evitar deadlocks.
+	if notifyLTS {
+		StartLongTermScheduler()
+	}
+
 	NotifyToReady()
+
 }
 
 func ExecuteProcess(pcb *models.PCB, cpu cpuModels.CpuN) models.PCBExecuteRequest {
@@ -262,9 +279,6 @@ func AddProcessToReady(pcb *models.PCB) {
 
 // Nueva función para manejar la lógica del dispositivo
 func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	// Adquirimos el bloqueo solo para interactuar con la lista de dispositivos
-	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
 
 	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]

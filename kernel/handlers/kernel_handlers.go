@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strconv"
 
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 
@@ -13,74 +12,22 @@ import (
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/services"
-	//"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
 
 func ConnectIoHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		models.SchedulerMutex.Lock()
-		defer models.SchedulerMutex.Unlock()
-
 		var device ioModel.Device
-		err := json.NewDecoder(request.Body).Decode(&device)
-
-		if err != nil {
+		if err := json.NewDecoder(request.Body).Decode(&device); err != nil {
 			http.Error(writer, err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		device.IsFree = true
-
-		slog.Info(fmt.Sprintf("Dispositivo conectado: %v", device))
-
-		// 1.Guarda el dispositivo en el map de dispositivos conectados
-		models.ConnectedDeviceList.Add(device)
-
-		// 2.Busca si hay un proceso esperando por este tipo de dispositivo.
-		nextPid, found := helpers.GetAndRemoveOnePidForDevice(device.Name)
-		if found {
-			slog.Info("Nuevo dispositivo conectado y se encontró un proceso en espera. Iniciando E/S.", "pid", nextPid, "device", device.Name)
-
-			// 3. Obtener el PCB del proceso para saber qué E/S necesita.
-			pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(nextPid))
-			if !pcbFound {
-				slog.Error("No se pudo encontrar el PCB del proceso en espera", "pid", nextPid)
-				// Opcional: podrías devolver el PID a la cola de espera aquí.
-				return
-			}
-
-			// 4. Buscar la instancia del dispositivo que acabamos de conectar (sabemos que está libre).
-			deviceToUse, deviceIndex, deviceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-				// Comparamos por puerto para asegurarnos de que es el que acaba de conectar.
-				return d.Port == device.Port && d.IsFree
-			})
-
-			if !deviceFound {
-				slog.Error("No se encontró el dispositivo recién conectado, algo anda muy mal.", "port", device.Port)
-				return
-			}
-
-			// 5. Marcar el dispositivo como ocupado y asignarle el nuevo PID.
-			deviceToUse.IsFree = false
-			deviceToUse.PID = uint(nextPid)
-			err := models.ConnectedDeviceList.Set(deviceIndex, deviceToUse)
-			if err != nil {
-				slog.Error("Error al actualizar el estado del dispositivo", "error", err)
-				return
-			}
-
-			// 6. Iniciar la operación de E/S.
-			sleepTime, err := strconv.Atoi(pcb.LastSyscallParams[1])
-			if err != nil {
-				slog.Error("Error al convertir el tiempo de sleep para el proceso en espera", "pid", nextPid, "error", err)
-				services.EndProcess(pcb, "Error en parámetros de IO")
-				return
-			}
-
-			// Se usa una función existente o una nueva que encapsule esta lógica
-			// similar a como se hace en FinishExecIOHandler. Por ejemplo:
-			go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
+		// El handler solo delega el trabajo al servicio.
+		if err := services.ProcessNewDeviceConnection(device); err != nil {
+			http.Error(writer, err.Error(), http.StatusInternalServerError)
+			return
 		}
+
 		writer.WriteHeader(http.StatusOK)
 	}
 }

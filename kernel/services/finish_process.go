@@ -12,6 +12,8 @@ import (
 
 // func FinishProcess(pcb models.PCB) {
 func FinishProcess() {
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 	pcb, err := models.QueueExit.Dequeue()
 	if err != nil {
 		slog.Error(fmt.Sprintf("Error al sacar pcb de QueueExit, ya que está vacía: %v", err))

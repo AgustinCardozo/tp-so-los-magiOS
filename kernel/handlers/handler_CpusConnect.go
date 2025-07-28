@@ -26,8 +26,10 @@ func ConnectCpuHandler() func(http.ResponseWriter, *http.Request) {
 		slog.Info(fmt.Sprintf("CPU conectada: %v", cpuConnected))
 
 		//Guarda el dispositivo en el map de dispositivos conectados
+		models.SchedulerMutex.Lock()
 		key := strconv.Itoa(cpuConnected.Id)
 		models.ConnectedCpuMap.Set(key, &cpuConnected)
+		models.SchedulerMutex.Unlock()
 		writer.WriteHeader(http.StatusOK)
 	}
 }

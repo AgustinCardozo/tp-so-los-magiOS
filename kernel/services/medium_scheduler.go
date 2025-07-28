@@ -25,8 +25,10 @@ func MediumTermScheduler() {
 		//Si ambas colas están vacías, vuelve a mirar en otro momento
 		<-models.NotifyMediumScheduler
 		slog.Debug("Planificador de mediano plazo iniciado.")
+		models.SchedulerMutex.Lock()
 
 		if models.QueueSuspReady.Size() == 0 && models.QueueSuspBlocked.Size() == 0 {
+			models.SchedulerMutex.Unlock()
 			continue
 		}
 
@@ -48,6 +50,7 @@ func MediumTermScheduler() {
 				mediumScheduleFIFO()
 			}
 		}
+		models.SchedulerMutex.Unlock()
 	}
 }
 
