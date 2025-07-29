@@ -80,7 +80,6 @@ func longTermScheduler() {
 
 func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
 
 	success, err := requestMemorySpace(process.PID, process.Size)
 	if err != nil {
@@ -117,6 +116,7 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	}
 	TransitionState(process, models.EstadoReady)
 	AddProcessToReady(process)
+	models.SchedulerMutex.Unlock()
 	NotifyToReady()
 }
 

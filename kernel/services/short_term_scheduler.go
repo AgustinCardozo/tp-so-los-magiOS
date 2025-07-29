@@ -125,7 +125,6 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	// Adquirimos el lock para asegurar que toda la transición de estado,
 	// la liberación de la CPU y la notificación al planificador sean una operación atómica.
 	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
 
 	// Actualizar PC y métricas (dentro del lock para consistencia)
 	pcb.Mutex.Lock()
@@ -141,6 +140,16 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	case models.NeedExecuteSyscall:
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
 		if result.SyscallRequest.Type == "IO" {
+			deviceName := result.SyscallRequest.Values[0]
+			_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+				return deviceName == d.Name
+			})
+			if !exists {
+				slog.Error("Dispositivo de IO no encontrado. Finalizando proceso.", "PID", pcb.PID, "device", deviceName)
+				TransitionState(pcb, models.EstadoExit)
+				EndProcess(pcb, "Dispositivo de IO no encontrado")
+				return
+			}
 			ExecuteIO(pcb, result.SyscallRequest)
 		}
 		if result.SyscallRequest.Type == "DUMP_MEMORY" {
@@ -161,6 +170,7 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	// Esta es la ÚNICA salida de la función. Se ejecuta para CUALQUIER caso.
 	// Liberar la CPU y notificar al planificador ahora es parte de la operación atómica.
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
+	models.SchedulerMutex.Unlock()
 	NotifyToReady()
 }
 
@@ -228,8 +238,8 @@ func StartSuspensionTimer(pcb *models.PCB) {
 }
 
 func AddProcessToReady(pcb *models.PCB) {
+	models.SchedulerMutex.Lock()
 	pcb.Mutex.Lock()
-	defer pcb.Mutex.Unlock() // Desbloquea el mutex al final de la función
 
 	switch models.KernelConfig.SchedulerAlgorithm {
 	case "FIFO":
@@ -256,20 +266,29 @@ func AddProcessToReady(pcb *models.PCB) {
 			models.QueueReady.Add(pcb)
 		}
 
-		NotifyToReady()
 	}
+	models.SchedulerMutex.Unlock()
+	pcb.Mutex.Unlock()
+	NotifyToReady()
 }
 
-// Nueva función para manejar la lógica del dispositivo
 func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	// Adquirimos el bloqueo solo para interactuar con la lista de dispositivos
 	models.SchedulerMutex.Lock()
 	defer models.SchedulerMutex.Unlock()
 
 	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]
 
-	// ... (lógica para verificar si el dispositivo existe) ...
+	// Verificar si existe al menos un dispositivo con el nombre solicitado
+	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return deviceName == d.Name
+	})
+	if !exists {
+		slog.Error("Dispositivo de IO no encontrado en el sistema. Finalizando proceso.", "PID", pcb.PID, "device", deviceName)
+		TransitionState(pcb, models.EstadoExit)
+		EndProcess(pcb, "Dispositivo de IO no encontrado")
+		return
+	}
 
 	device, deviceIndex, isFree := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name && d.IsFree
@@ -281,12 +300,13 @@ func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 		return
 	}
 
-	// Hay un dispositivo libre, asignarlo y despachar.
 	slog.Debug(fmt.Sprintf("Dispositivo %s libre, asignando a PID %d", deviceName, pcb.PID))
 	device.IsFree = false
 	device.PID = pcb.PID
 	err := models.ConnectedDeviceList.Set(deviceIndex, device)
-	if err != nil { /* ... manejo de error ... */
+	if err != nil {
+		slog.Error("Error al actualizar dispositivo", "device", deviceName, "error", err)
+		return
 	}
 
 	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])

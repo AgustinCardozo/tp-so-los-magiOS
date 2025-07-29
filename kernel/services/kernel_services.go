@@ -171,7 +171,9 @@ func DumpServices(pid uint, size int) {
 		return
 	}
 
-	isSuccess, errorMessage := UnblockSyscallBlocked(pid)
+	models.SchedulerMutex.Lock()
+    isSuccess, errorMessage := UnblockSyscallBlocked(pid)
+    models.SchedulerMutex.Unlock()
 
 	if !isSuccess {
 		slog.Error(errorMessage)
