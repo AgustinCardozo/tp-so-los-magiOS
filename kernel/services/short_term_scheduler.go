@@ -129,7 +129,6 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 
 		if syscallName == "IO" {
 			go ExecuteIO(result)
-			StartLongTermScheduler()
 		}
 
 		if syscallName == "DUMP_MEMORY" {
@@ -243,23 +242,18 @@ func AddProcessToReady(pcb *models.PCB) {
 	pcb.Mutex.Lock()
 	defer pcb.Mutex.Unlock() // Desbloquea el mutex al final de la función
 
-	slog.Debug("Agregando proceso a READY", "PID", pcb.PID, "Ráfaga estimada", pcb.RafagaEstimada)
-
 	switch models.KernelConfig.SchedulerAlgorithm {
 	case "FIFO":
 		// En FIFO agrego al final sin ordenar
 		models.QueueReady.Add(pcb)
 
 	case "SJF", "SRT": // Inserto ordenadamente en la cola READY, ordenada por Rafaga ascendente
-		slog.Debug("Algoritmo", "tipo", models.KernelConfig.SchedulerAlgorithm, "PID", pcb.PID)
 		procesoInsertado := false
 
 		for i := 0; i < models.QueueReady.Size(); i++ {
 			procesoIterado, _ := models.QueueReady.Get(i)
-			slog.Debug("Comparando con proceso en READY", "PID_iterado", procesoIterado.PID, "Ráfaga", procesoIterado.RafagaEstimada)
 
 			if pcb.RafagaEstimada < procesoIterado.RafagaEstimada {
-				slog.Debug("Insertando proceso en READY antes de PID", "PID", procesoIterado.PID)
 				models.QueueReady.Insert(i, pcb) // Inserto el proceso en la posición i
 				procesoInsertado = true
 				break
@@ -271,7 +265,6 @@ func AddProcessToReady(pcb *models.PCB) {
 		}
 
 		if models.KernelConfig.SchedulerAlgorithm == "SRT" {
-			slog.Debug("SRT ACTIVADO")
 			//Busca el proceso (PCB) que se esta ejecutando con la mayor rafaga restante estimada
 			processToInterrupt := GetPCBConMayorRafagaRestante()
 
@@ -288,12 +281,10 @@ func AddProcessToReady(pcb *models.PCB) {
 			rafagaRestante := processToInterrupt.RafagaEstimada - processToInterrupt.RafagaReal
 
 			if pcb.RafagaEstimada < rafagaRestante {
+				//GetCPUByPid recorre las CPUs conectadas y retorna la qe esta ejecutando el PID solicitado
 				cpu := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
-				slog.Debug("Interrumpiendo proceso en CPU", "PID", processToInterrupt.PID, "CPU_IP", cpu.Ip, "CPU_Port", cpu.Port)
+				//SI ES POSITIVO, SE CONECTA AL ENDPOINT DE CPU PARA PEDIRLE QUE DESALOJE AL PROCESO TAL
 				SendInterruption(processToInterrupt.PID, cpu.Port, cpu.Ip)
-				slog.Debug("INTERRUPCIÓN enviada", "PID_interrumpido", processToInterrupt.PID)
-			} else {
-				slog.Debug("No se interrumpe, ráfaga del nuevo proceso no es menor", "PID_nuevo", pcb.PID, "Ráfaga nueva", pcb.RafagaEstimada, "Ráfaga restante actual", rafagaRestante)
 			}
 		}
 	}

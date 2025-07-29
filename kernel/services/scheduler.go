@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
-	"sort"
 
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/list"
@@ -137,7 +136,6 @@ func runScheduler() {
 
 func scheduleFIFO() {
 	if models.QueueNew.Size() == 0 {
-		slog.Debug("No hay procesos en NEW")
 		return
 	}
 
@@ -147,38 +145,22 @@ func scheduleFIFO() {
 }
 
 func scheduleShortestFirst() {
-	for {
-		if models.QueueNew.Size() == 0 {
-			return
-		}
+	if models.QueueNew.Size() == 0 {
+		return
+	}
 
-		// Copiamos los procesos como punteros
-		processes := make([]*models.PCB, 0, models.QueueNew.Size())
-		for i := 0; i < models.QueueNew.Size(); i++ {
-			proc, _ := models.QueueNew.Get(i)
-			processes = append(processes, proc)
-		}
+	indexMin := 0
+	minProcess, _ := models.QueueNew.Get(0)
 
-		// Ordenamos por tamaño
-		sort.Slice(processes, func(i, j int) bool {
-			return processes[i].Size < processes[j].Size
-		})
-
-		admitted := false
-
-		// Intentamos admitir uno por uno
-		for _, proc := range processes {
-			before := models.QueueNew.Size()
-			admitProcess(proc, models.QueueNew)
-			after := models.QueueNew.Size()
-			if after < before {
-				admitted = true
-				break // reevaluamos con nueva memoria
-			}
-		}
-
-		if !admitted {
-			break // ya no se puede admitir más
+	for i := 1; i < models.QueueNew.Size(); i++ {
+		proc, _ := models.QueueNew.Get(i)
+		if proc.Size < minProcess.Size {
+			minProcess = proc
+			indexMin = i
 		}
 	}
+
+	process, _ := models.QueueNew.Get(indexMin)
+	processPtr := process
+	admitProcess(processPtr, models.QueueNew)
 }

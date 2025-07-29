@@ -37,10 +37,6 @@ func CheckUserMemoryCapacity(pid uint, processSize int) error {
 
 	// DoRequest ya maneja el StatusCode internamente, pero si retorna la respuesta
 	// significa que hubo un error de status diferente a 200
-	if resp.StatusCode == http.StatusNoContent {
-		return fmt.Errorf("memoria insuficiente para proceso PID %d", pid)
-	}
-
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("memoria insuficiente para proceso PID %d, status: %d", pid, resp.StatusCode)
 	}

@@ -55,7 +55,7 @@ func InitProcess(pseudocodeFile string, processSize int, additionalArgs []string
 	models.QueueNew.Add(pcb)
 
 	slog.Info(fmt.Sprintf("## PID %d Se crea el proceso - Estado : NEW", pid))
-	//StartLongTermScheduler()
+	StartLongTermScheduler()
 	return pcb, nil
 }
 
