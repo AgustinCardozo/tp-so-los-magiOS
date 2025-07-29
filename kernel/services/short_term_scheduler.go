@@ -37,7 +37,6 @@ func StartShortTermScheduler() {
 // 5. Ejecuta el proceso en otra Goroutine -> 6. Al finalizar el proceso (o ser interrumpido), libera la CPU
 func SelectToExecute() bool {
 	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
 
 	slog.Debug("Buscando CPU libre para ejecutar proceso...")
 	// Buscamos una CPU disponible para ejecutar nuestro proceso
@@ -105,6 +104,8 @@ func SelectToExecute() bool {
 	CPUID := assignProcessToCPU(pcb, cpu)
 
 	go runProcessInCPU(pcb, *cpu, CPUID)
+	models.SchedulerMutex.Unlock()
+	NotifyToReady()
 
 	return true
 }
@@ -123,8 +124,6 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu) // Ejecuta en CPU y obtiene el resultado
 	// Adquirimos el lock para asegurar que toda la transición de estado,
-	// la liberación de la CPU y la notificación al planificador sean una operación atómica.
-	models.SchedulerMutex.Lock()
 
 	// Actualizar PC y métricas (dentro del lock para consistencia)
 	pcb.Mutex.Lock()
@@ -170,8 +169,7 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	// Esta es la ÚNICA salida de la función. Se ejecuta para CUALQUIER caso.
 	// Liberar la CPU y notificar al planificador ahora es parte de la operación atómica.
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
-	models.SchedulerMutex.Unlock()
-	NotifyToReady()
+
 }
 
 func ExecuteProcess(pcb *models.PCB, cpu cpuModels.CpuN) models.PCBExecuteRequest {
@@ -238,9 +236,6 @@ func StartSuspensionTimer(pcb *models.PCB) {
 }
 
 func AddProcessToReady(pcb *models.PCB) {
-	models.SchedulerMutex.Lock()
-	pcb.Mutex.Lock()
-
 	switch models.KernelConfig.SchedulerAlgorithm {
 	case "FIFO":
 		// LOG DE DEPURACIÓN AÑADIDO
@@ -267,14 +262,11 @@ func AddProcessToReady(pcb *models.PCB) {
 		}
 
 	}
-	models.SchedulerMutex.Unlock()
-	pcb.Mutex.Unlock()
 	NotifyToReady()
 }
 
 func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
 
 	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]
@@ -310,6 +302,7 @@ func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	}
 
 	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
+	models.SchedulerMutex.Unlock()
 	go DispatchIORequest(pcb.PID, sleepTime, device)
 }
 

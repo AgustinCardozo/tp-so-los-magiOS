@@ -18,7 +18,6 @@ import (
 func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		models.SchedulerMutex.Lock()
-		defer models.SchedulerMutex.Unlock()
 		var req ioModels.DeviceResponse
 		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {
 			http.Error(writer, "Request inválida", http.StatusBadRequest)
@@ -84,11 +83,12 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 				services.EndProcess(pcb, "Error en parámetros de IO")
 				return
 			}
-
+			models.SchedulerMutex.Unlock()
 			go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
 
 		} else {
 			slog.Debug("No hay más procesos esperando por este dispositivo.", "device_name", req.Name)
+			models.SchedulerMutex.Unlock()
 		}
 
 		writer.WriteHeader(http.StatusOK)
