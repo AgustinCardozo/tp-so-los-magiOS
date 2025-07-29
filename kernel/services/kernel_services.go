@@ -9,8 +9,10 @@ import (
 	"strconv"
 
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	memoriaModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/list"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
@@ -90,14 +92,35 @@ func ExecuteSyscall(syscallRequest models.SyscallRequest, writer http.ResponseWr
 }
 
 func EndProcess(pcb *models.PCB, reason string) {
-	_, _, err := MoveProcessToState(pcb.PID, models.EstadoExit, false)
-
-	if err != nil {
-		slog.Error(fmt.Sprintf("No se pudo mover el proceso <%d> a EXIT", pcb.PID), "error", err)
+	// Verificamos si el proceso ya está en EXIT para evitar doble procesamiento.
+	if pcb.EstadoActual == models.EstadoExit {
+		slog.Warn("Se intentó finalizar un proceso que ya estaba en EXIT.", "pid", pcb.PID)
 		return
 	}
 
-	// Notificamos al planificador de largo plazo que hay un proceso en EXIT para procesar.
+	// 1. Remover el PCB de cualquier cola en la que se encuentre.
+	// Esto es crucial para evitar que otra parte del sistema lo siga viendo.
+	queues := []*list.ArrayList[*models.PCB]{
+		models.QueueNew, models.QueueReady, models.QueueExec,
+		models.QueueBlocked, models.QueueSuspReady, models.QueueSuspBlocked,
+	}
+
+	for _, q := range queues {
+		q.RemoveWhere(func(p *models.PCB) bool {
+			return p.PID == pcb.PID
+		})
+	}
+
+	// 2. Limpiamos al proceso de cualquier lista de espera de IO.
+	helpers.RemovePidFromAllWaitingLists(int(pcb.PID))
+
+	// 3. Realizamos la transición de estado final.
+	TransitionState(pcb, models.EstadoExit)
+
+	// 4. Añadimos el proceso a la cola de EXIT para su procesamiento final.
+	models.QueueExit.Add(pcb)
+
+	// 5. Notificamos al planificador de largo plazo.
 	StartLongTermScheduler()
 }
 
@@ -152,35 +175,49 @@ func DumpServices(pid uint, size int) {
 	}
 
 	response, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/dump-memory", body)
-	var dumpMemoryResponse memoriaModel.DumpMemoryResponse
 
 	if err != nil || response.StatusCode != 200 {
-		slog.Error(fmt.Sprintf("error: %v", err))
+		slog.Error(fmt.Sprintf("error en la solicitud DUMP_MEMORY a memoria: %v", err))
 		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock() // Usar defer para garantizar la liberación del lock
 		EndProcessByPID(pid, "Error en DUMP_MEMORY")
-		models.SchedulerMutex.Unlock()
 		return
 	}
 
+	// El resto de la lógica solo se ejecuta si la respuesta de memoria fue exitosa.
+	var dumpMemoryResponse memoriaModel.DumpMemoryResponse
 	responseBody, _ := io.ReadAll(response.Body)
-	slog.Debug(fmt.Sprintf("Response: %s", string(responseBody)))
+	defer response.Body.Close()
 
 	err = json.Unmarshal(responseBody, &dumpMemoryResponse)
 	if err != nil {
-		slog.Error(fmt.Sprintf("error parseando el JSON: %v", err))
+		slog.Error(fmt.Sprintf("error parseando el JSON de DUMP_MEMORY: %v", err))
+		// Aunque la memoria hizo el dump, si no podemos leer la respuesta,
+		// es mejor finalizar el proceso para evitar inconsistencias.
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
+		EndProcessByPID(pid, "Error en respuesta de DUMP_MEMORY")
 		return
 	}
 
+	slog.Debug(fmt.Sprintf("Respuesta de DUMP_MEMORY: %s", dumpMemoryResponse.Result))
+
+	// Bloquear, mover el proceso a READY, y luego desbloquear.
 	models.SchedulerMutex.Lock()
-    isSuccess, errorMessage := UnblockSyscallBlocked(pid)
-    models.SchedulerMutex.Unlock()
+	// Se actualiza la llamada para usar la nueva firma de la función
+	isSuccess, movedToReady, errorMessage := UnblockSyscallBlocked(pid)
+	models.SchedulerMutex.Unlock()
 
 	if !isSuccess {
 		slog.Error(errorMessage)
+		// Si no se pudo desbloquear, el proceso probablemente ya fue finalizado por otra causa.
 		return
 	}
 
-	slog.Debug(fmt.Sprintf("Response: %s", dumpMemoryResponse.Result))
+	// Notificar al planificador de corto plazo SIEMPRE que un proceso pase a READY.
+	if movedToReady {
+		NotifyToReady()
+	}
 }
 
 func FinishDevice(port int) (bool, int) {
@@ -204,7 +241,7 @@ func FinishDevice(port int) (bool, int) {
 	return true, int(deviceRequested.PID)
 }
 
-func UnblockSyscallBlocked(pid uint) (bool, string) {
+func UnblockSyscallBlocked(pid uint) (bool, bool, string) {
 	// 1. Prioridad: Buscar en la cola de bloqueados
 	pcb, index, found := models.QueueBlocked.Find(func(pcb *models.PCB) bool {
 		return pcb.PID == pid
@@ -215,19 +252,17 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 		slog.Info(fmt.Sprintf("## (%d) finalizó IO y pasa a READY", pid))
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
-		NotifyToReady()
-		return true, ""
+		return true, true, "" // success=true, movedToReady=true
 	}
 
 	// 2. Buscar en la cola de bloqueados y suspendidos.
-	// Para procesos que terminaron su I/O mientras estaban en SWAP.
 	pcb, index, found = models.QueueSuspBlocked.Find(func(pcb *models.PCB) bool {
 		return pcb.PID == pid
 	})
 
 	if !found {
-		errorMessage := fmt.Sprintf("Proceso %d no encontrado en ninguna cola de bloqueados (IO, Blocked, Suspended-Blocked).", pid)
-		return false, errorMessage
+		errorMessage := fmt.Sprintf("Proceso %d no encontrado en ninguna cola de bloqueados (Blocked, Suspended-Blocked).", pid)
+		return false, false, errorMessage
 	}
 
 	slog.Debug(fmt.Sprintf("Proceso %d desbloqueado de QueueSuspBlocked.", pid))
@@ -240,12 +275,14 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 
 	NotifyToMediumScheduler()
 
-	return true, ""
+	return true, false, "" // success=true, movedToReady=false
 }
 
 // EndProcessByPID busca un proceso por su PID y lo envía a EXIT.
 // Es un wrapper seguro para ser llamado desde handlers.
 func EndProcessByPID(pid uint, reason string) {
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 	pcb, _, found := FindPCBInAnyQueue(pid)
 	if !found {
 		slog.Warn("Se intentó finalizar un proceso que ya no existe.", "pid", pid, "reason", reason)

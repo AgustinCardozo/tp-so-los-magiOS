@@ -31,50 +31,37 @@ func StartLongTermScheduler() {
 // Planificador de largo plazo
 func longTermScheduler() {
 	for {
+		// 1. Espera una señal para empezar a trabajar.
 		<-models.NotifyLongScheduler
-		slog.Debug("Planificador de Largo Plazo activo")
+		slog.Debug("Planificador de Largo Plazo reactivado.")
 
-		// 1. Finalizar TODOS los procesos pendientes en EXIT
+		// 2. Bucle de trabajo: sigue activo mientras haya procesos en EXIT.
+		// Esto es crucial para procesar todas las finalizaciones en cascada.
 		for models.QueueExit.Size() > 0 {
+			// Saca y procesa un proceso de la cola EXIT.
+			// La llamada a FinishProcess es asíncrona, por lo que este bucle
+			// vaciará la cola rápidamente.
 			FinishProcess()
 		}
 
+		// 3. Comprobación de finalización: SOLO después de vaciar EXIT,
+		//    comprobamos si el trabajo ha terminado.
 		if areAllQueuesEmpty() {
-			slog.Info("Todas las colas de procesos están vacías. Finalizando ejecución.")
-			models.Done <- true
-			return // Termina la goroutine del planificador
+			slog.Info("Todas las colas de procesos están vacías. Finalizando ejecución del Kernel.")
+			models.Done <- true // Envía la señal para terminar el programa.
+			return             // Termina la goroutine del planificador.
 		}
 
-		// 2. Procesos suspendidos listos tienen prioridad
+		// 4. Si no hemos terminado, intentamos admitir nuevos procesos
+		//    (esta lógica se mantiene como la tenías).
 		if models.QueueSuspReady.Size() > 0 {
 			NotifyToMediumScheduler()
-			continue
+			continue // Vuelve al inicio para esperar la próxima señal
 		}
-
-		// 3. Caso especial: uno solo en NEW
-		if models.QueueNew.Size() == 1 {
-			pcb, _ := models.QueueNew.Get(0)
-			process := pcb
-			beforeSize := models.QueueNew.Size()
-			admitProcess(process, models.QueueNew)
-
-			// Si no se pudo admitir (sigue en NEW), salimos
-			if models.QueueNew.Size() == beforeSize {
-				continue
-			}
-		}
-
-		// 4. Planificación normal (algoritmo configurado)
-		if models.QueueNew.Size() > 1 {
+		
+		if models.QueueNew.Size() > 0 {
 			runScheduler()
 		}
-
-		if areAllQueuesEmpty() {
-			slog.Debug("Todas las colas de procesos están vacías. Finalizando ejecución.")
-			models.Done <- true
-			return // Termina la goroutine del planificador
-		}
-
 	}
 }
 

@@ -13,30 +13,34 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/services"
 )
 
-// FinishExecIOHandler se encarga de procesar la finalización exitosa de una operación de E/S
-// y de iniciar la E/S para el siguiente proceso en espera, si lo hubiera.
+// FinishExecIOHandler se encarga de procesar la finalización exitosa de una operación de E/S.
 func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		models.SchedulerMutex.Lock()
 		var req ioModels.DeviceResponse
 		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {
 			http.Error(writer, "Request inválida", http.StatusBadRequest)
 			return
 		}
 
+		models.SchedulerMutex.Lock()
+
 		// 1. Libera el dispositivo y obtiene el PID del proceso que terminó.
 		success, pidThatFinished := services.FinishDevice(req.Port)
 		if !success {
 			slog.Error("No se encontró el dispositivo para marcar como libre", "port", req.Port)
 			http.Error(writer, "Dispositivo no encontrado", http.StatusInternalServerError)
+			models.SchedulerMutex.Unlock()
 			return
 		}
 
 		slog.Debug("Finalización de IO recibida", "pid", pidThatFinished, "device", req.Name)
 
-		// 2. Mueve el proceso que terminó su I/O de BLOCKED a READY.
-		if success, errMsg := services.UnblockSyscallBlocked(uint(pidThatFinished)); !success {
+		// 2. Mueve el proceso que terminó su I/O y verifica si pasó a READY.
+		var processMovedToReady bool
+		if ok, moved, errMsg := services.UnblockSyscallBlocked(uint(pidThatFinished)); !ok {
 			slog.Error("No se pudo desbloquear el proceso que terminó la IO", "pid", pidThatFinished, "error", errMsg)
+		} else {
+			processMovedToReady = moved
 		}
 
 		// 3. Busca si hay otro proceso esperando por este tipo de dispositivo.
@@ -44,51 +48,69 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 		nextPid, found := helpers.GetAndRemoveOnePidForDevice(req.Name)
 
 		if found {
-			// --- LÓGICA CORRECTA ---
-			// Si se encontró un proceso esperando, se inicia su operación de E/S.
-			// El proceso NO se mueve a READY, permanece en BLOCKED.
 			slog.Info("Iniciando E/S para el siguiente proceso en espera", "pid", nextPid, "device", req.Name)
 
-			// A. Obtener el PCB del proceso para saber qué E/S necesita.
 			pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(nextPid))
 			if !pcbFound {
 				slog.Error("No se pudo encontrar el PCB del proceso en espera", "pid", nextPid)
+				models.SchedulerMutex.Unlock()
+				// Opcional: Devolver el PID a la cola de espera aquí.
+				if processMovedToReady {
+					services.NotifyToReady()
+				}
+				writer.WriteHeader(http.StatusOK)
 				return
 			}
 
-			// B. Buscar el dispositivo que se liberó para volver a usarlo.
 			deviceToUse, deviceIndex, deviceFound := models.ConnectedDeviceList.Find(func(d ioModels.Device) bool {
 				return d.Name == req.Name && d.IsFree
 			})
-
 			if !deviceFound {
-				slog.Error("No se encontró un dispositivo libre para el siguiente proceso, aunque debería haber uno.", "device_name", req.Name)
+				slog.Error("No se encontró un dispositivo libre, aunque debería haber uno.", "device_name", req.Name)
+				models.SchedulerMutex.Unlock()
+				if processMovedToReady {
+					services.NotifyToReady()
+				}
+				writer.WriteHeader(http.StatusOK)
 				return
 			}
 
-			// C. Marcar el dispositivo como ocupado y asignarle el nuevo PID.
 			deviceToUse.IsFree = false
 			deviceToUse.PID = uint(nextPid)
-			err := models.ConnectedDeviceList.Set(deviceIndex, deviceToUse)
-			if err != nil {
+			if err := models.ConnectedDeviceList.Set(deviceIndex, deviceToUse); err != nil {
 				slog.Error("error al actualizar el estado del dispositivo", "error", err)
+				models.SchedulerMutex.Unlock()
+				if processMovedToReady {
+					services.NotifyToReady()
+				}
+				writer.WriteHeader(http.StatusOK)
 				return
 			}
 
-			// D. Iniciar la operación de E/S.
-			// Se obtiene el tiempo de los parámetros de la syscall guardados en el PCB.
 			sleepTime, err := strconv.Atoi(pcb.LastSyscallParams[1])
 			if err != nil {
 				slog.Error("Error al convertir el tiempo de sleep para el siguiente proceso en IO", "pid", nextPid, "error", err)
 				services.EndProcess(pcb, "Error en parámetros de IO")
+				models.SchedulerMutex.Unlock()
+				if processMovedToReady {
+					services.NotifyToReady()
+				}
+				writer.WriteHeader(http.StatusOK)
 				return
 			}
+
+			// Se libera el lock ANTES de lanzar la goroutine.
 			models.SchedulerMutex.Unlock()
 			go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
 
 		} else {
 			slog.Debug("No hay más procesos esperando por este dispositivo.", "device_name", req.Name)
 			models.SchedulerMutex.Unlock()
+		}
+
+		// Notificar al planificador de corto plazo si es necesario, DESPUÉS de liberar el lock.
+		if processMovedToReady {
+			services.NotifyToReady()
 		}
 
 		writer.WriteHeader(http.StatusOK)

@@ -3,16 +3,19 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/services"
-	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 	"log/slog"
 	"net/http"
 	"strconv"
+
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/services"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/server"
 )
 
 func GetProcessHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
 		queryParams := request.URL.Query()
 		pidStr := queryParams.Get("pid")
 
@@ -21,7 +24,7 @@ func GetProcessHandler() func(http.ResponseWriter, *http.Request) {
 			http.Error(writer, "Parámetro pid inválido", http.StatusBadRequest)
 			return
 		}
-		
+
 		pid := uint(pidInt)
 
 		processResponse := services.GetProcess(pid)
@@ -38,6 +41,8 @@ func GetProcessHandler() func(http.ResponseWriter, *http.Request) {
 func GetAllHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		slog.Debug("Kernel: Solicitud recibida para obtener el estado de las colas de planificación.")
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
 
 		// Recolectar el estado actual de todas las colas
 		queuesState := services.GetQueuesState()
@@ -56,6 +61,8 @@ func GetAllHandler() func(http.ResponseWriter, *http.Request) {
 
 func AddProcessHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
 		var processRequest models.ProcessRequest
 		err := json.NewDecoder(request.Body).Decode(&processRequest)
 
@@ -77,6 +84,8 @@ func AddProcessHandler() func(http.ResponseWriter, *http.Request) {
 
 func UpdateProcessHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
 		var processRequest models.ProcessRequest
 		err := json.NewDecoder(request.Body).Decode(&processRequest)
 		if err != nil {

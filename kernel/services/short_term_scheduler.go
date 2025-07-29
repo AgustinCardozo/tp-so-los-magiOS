@@ -37,6 +37,7 @@ func StartShortTermScheduler() {
 // 5. Ejecuta el proceso en otra Goroutine -> 6. Al finalizar el proceso (o ser interrumpido), libera la CPU
 func SelectToExecute() bool {
 	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 
 	slog.Debug("Buscando CPU libre para ejecutar proceso...")
 	// Buscamos una CPU disponible para ejecutar nuestro proceso
@@ -104,8 +105,6 @@ func SelectToExecute() bool {
 	CPUID := assignProcessToCPU(pcb, cpu)
 
 	go runProcessInCPU(pcb, *cpu, CPUID)
-	models.SchedulerMutex.Unlock()
-	NotifyToReady()
 
 	return true
 }
@@ -123,7 +122,6 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu) // Ejecuta en CPU y obtiene el resultado
-	// Adquirimos el lock para asegurar que toda la transición de estado,
 
 	// Actualizar PC y métricas (dentro del lock para consistencia)
 	pcb.Mutex.Lock()
@@ -138,6 +136,8 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	switch result.StatusCodePCB {
 	case models.NeedExecuteSyscall:
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
+		models.SchedulerMutex.Lock()
+
 		if result.SyscallRequest.Type == "IO" {
 			deviceName := result.SyscallRequest.Values[0]
 			_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
@@ -154,21 +154,27 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		if result.SyscallRequest.Type == "DUMP_MEMORY" {
 			ExecuteDUMP(pcb, result.SyscallRequest)
 		}
+		models.SchedulerMutex.Unlock()
 
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
+		models.SchedulerMutex.Lock()
 		EndProcess(pcb, "Finalización solicitada por el proceso")
+		models.SchedulerMutex.Unlock()
 
 	case models.NeedReplan, models.NeedInterrupt:
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
+		models.SchedulerMutex.Lock()
 		models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
+		models.SchedulerMutex.Unlock()
 	}
 
 	// Esta es la ÚNICA salida de la función. Se ejecuta para CUALQUIER caso.
 	// Liberar la CPU y notificar al planificador ahora es parte de la operación atómica.
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
+	NotifyToReady()
 
 }
 
@@ -262,7 +268,6 @@ func AddProcessToReady(pcb *models.PCB) {
 		}
 
 	}
-	NotifyToReady()
 }
 
 func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
