@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	memoriaModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
@@ -215,9 +216,9 @@ func FinishDevice(port int) (bool, int) {
 	return true, int(deviceRequested.PID)
 }
 
-func UnblockSyscallBlocked(pid uint) (bool, string) {
-	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
+// unblockSyscallBlocked_unsafe realiza la lógica de desbloqueo asumiendo que el mutex YA ESTÁ TOMADO.
+// Retorna flags para que el llamador decida a quién notificar DESPUÉS de liberar el mutex.
+func unblockSyscallBlocked_unsafe(pid uint) (success, notifyReady, notifyMedium bool, errMsg string) {
 	// 1. Prioridad: Buscar en la cola de bloqueados
 	pcb, index, found := models.QueueBlocked.Find(func(pcb *models.PCB) bool {
 		return pcb.PID == pid
@@ -228,32 +229,42 @@ func UnblockSyscallBlocked(pid uint) (bool, string) {
 		slog.Info(fmt.Sprintf("## (%d) finalizó IO y pasa a READY", pid))
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
-		NotifyToReady()
-		return true, ""
+		return true, true, false, ""
 	}
 
 	// 2. Buscar en la cola de bloqueados y suspendidos.
-	// Para procesos que terminaron su I/O mientras estaban en SWAP.
 	pcb, index, found = models.QueueSuspBlocked.Find(func(pcb *models.PCB) bool {
 		return pcb.PID == pid
 	})
 
 	if !found {
-		errorMessage := fmt.Sprintf("Proceso %d no encontrado en ninguna cola de bloqueados (IO, Blocked, Suspended-Blocked).", pid)
-		return false, errorMessage
+		return false, false, false, fmt.Sprintf("Proceso %d no encontrado en ninguna cola de bloqueados.", pid)
 	}
 
 	slog.Debug(fmt.Sprintf("Proceso %d desbloqueado de QueueSuspBlocked.", pid))
 	models.QueueSuspBlocked.Remove(index)
-
-	// Cambiar estado y pasar a SUSPENDED_READY.
 	TransitionState(pcb, models.EstadoSuspendidoReady)
 	models.QueueSuspReady.Add(pcb)
 	slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
 
-	NotifyToMediumScheduler()
+	return true, false, true, ""
+}
 
-	return true, ""
+// UnblockSyscallBlocked es el wrapper público y seguro. Adquiere el lock, llama a la versión _unsafe,
+// y luego libera el lock antes de notificar.
+func UnblockSyscallBlocked(pid uint) (bool, string) {
+	models.SchedulerMutex.Lock()
+	success, notifyReady, notifyMedium, errMsg := unblockSyscallBlocked_unsafe(pid)
+	models.SchedulerMutex.Unlock()
+
+	if notifyReady {
+		NotifyToReady()
+	}
+	if notifyMedium {
+		NotifyToMediumScheduler()
+	}
+
+	return success, errMsg
 }
 
 // EndProcessByPID busca un proceso por su PID y lo envía a EXIT.
@@ -266,4 +277,56 @@ func EndProcessByPID(pid uint, reason string) {
 	}
 	// Llama a la función EndProcess existente que ya maneja la lógica correctamente.
 	EndProcess(pcb, reason)
+}
+
+// ProcessDeviceDisconnection maneja la lógica de desconexión de un dispositivo de forma segura.
+func ProcessDeviceDisconnection(req ioModel.DeviceResponse) {
+	models.SchedulerMutex.Lock()
+
+	// 1. Buscar el dispositivo para saber qué PID lo estaba usando.
+	device, _, found := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return d.Port == req.Port
+	})
+
+	// 2. Si un proceso lo estaba usando, moverlo a EXIT.
+	if found && !device.IsFree {
+		slog.Info(fmt.Sprintf("Finalizando proceso <%d> por desconexión de dispositivo %s", device.PID, device.Name))
+		// Usamos FindPCBInAnyQueue_unsafe porque ya tenemos el lock.
+		pcb, _, pcbFound := FindPCBInAnyQueue_unsafe(device.PID)
+		if pcbFound {
+			// MoveProcessToState asume que el lock ya está tomado.
+			MoveProcessToState(pcb.PID, models.EstadoExit, false)
+		}
+	}
+
+	// 3. Remover el dispositivo de la lista de conectados.
+	models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
+		return d.Port == req.Port
+	})
+
+	// 4. Verificar si quedan otras instancias del dispositivo.
+	_, _, remainingInstanceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return d.Name == req.Name
+	})
+
+	// 5. Si era el último, finalizar a TODOS los procesos en espera.
+	if !remainingInstanceFound {
+		slog.Warn("Era la última instancia del dispositivo. Finalizando procesos huérfanos...", "device_name", req.Name)
+		waitingPids, pidsFound := helpers.GetPidsForDevice(req.Name)
+		if pidsFound {
+			for _, pid := range waitingPids {
+				slog.Info("Finalizando proceso huérfano en espera", "pid", pid)
+				pcb, _, pcbFound := FindPCBInAnyQueue_unsafe(uint(pid))
+				if pcbFound {
+					MoveProcessToState(pcb.PID, models.EstadoExit, false)
+				}
+			}
+			helpers.RemoveDeviceFromWaiting(req.Name)
+		}
+	}
+
+	models.SchedulerMutex.Unlock() // Liberamos el lock.
+
+	// 6. Notificamos al planificador de largo plazo para que procese las finalizaciones.
+	StartLongTermScheduler()
 }

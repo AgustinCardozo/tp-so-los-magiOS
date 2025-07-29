@@ -23,12 +23,12 @@ func GetProcess(pid uint) *models.PCB {
 func FindPCBInAnyQueue(pid uint) (*models.PCB, *list.ArrayList[*models.PCB], bool) {
 	models.SchedulerMutex.Lock()
 	defer models.SchedulerMutex.Unlock()
-	return findPCBInAnyQueue_unsafe(pid)
+	return FindPCBInAnyQueue_unsafe(pid)
 
 }
 
 // Busca un PCB y devuelve el PCB y la cola donde se encontró.
-func findPCBInAnyQueue_unsafe(pid uint) (*models.PCB, *list.ArrayList[*models.PCB], bool) {
+func FindPCBInAnyQueue_unsafe(pid uint) (*models.PCB, *list.ArrayList[*models.PCB], bool) {
 	queuesToSearch := []struct {
 		queue *list.ArrayList[*models.PCB]
 	}{
@@ -173,7 +173,7 @@ func AddProcessToQueue(pid uint, estado models.Estado) (bool, error) {
 // ESTA FUNCIÓN ES AHORA ATÓMICA Y EFICIENTE.
 // ASUME QUE EL SchedulerMutex YA ESTÁ BLOQUEADO POR QUIEN LA LLAMA.
 func MoveProcessToState(pid uint, nuevoEstado models.Estado, needIncrementPC bool) (*models.PCB, bool, error) {
-	pcbToMove, currentQueue, found := findPCBInAnyQueue_unsafe(pid)
+	pcbToMove, currentQueue, found := FindPCBInAnyQueue_unsafe(pid)
 	if !found {
 		slog.Warn("Kernel: Intento de mover PCB no encontrado", "pid", pid, "new_estado", string(nuevoEstado))
 		return nil, false, fmt.Errorf("proceso con PID %d no encontrado en ninguna cola", pid)

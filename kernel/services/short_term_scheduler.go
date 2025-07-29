@@ -149,18 +149,26 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	switch result.StatusCodePCB {
 	case models.NeedExecuteSyscall:
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
+
+		shouldExit := false // Flag para saber si la syscall causa finalización
 		if result.SyscallRequest.Type == "IO" {
-			ExecuteIO(pcb, result.SyscallRequest)
+			// Capturamos el resultado de ExecuteIO
+			shouldExit = ExecuteIO(pcb, result.SyscallRequest)
 		}
 		if result.SyscallRequest.Type == "DUMP_MEMORY" {
 			ExecuteDUMP(pcb, result.SyscallRequest)
 		}
 
+		// Si ExecuteIO nos dijo que el dispositivo no existe, finalizamos el proceso.
+		if shouldExit {
+			slog.Info(fmt.Sprintf("## (%d) - Terminando por syscall inválida, pasando a EXIT", pcb.PID))
+			endProcess_unsafe(pcb, "Syscall de I/O a dispositivo inexistente")
+			notifyLTS = true
+		}
+
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
-		// Se usa la versión _unsafe porque ya tenemos el lock.
 		endProcess_unsafe(pcb, "Finalización solicitada por el proceso")
-		// Se marca la necesidad de notificar al Planificador de Largo Plazo.
 		notifyLTS = true
 
 	case models.NeedReplan, models.NeedInterrupt:
@@ -277,14 +285,26 @@ func AddProcessToReady(pcb *models.PCB) {
 	}
 }
 
-// Nueva función para manejar la lógica del dispositivo
+// HandleIO gestiona una solicitud de IO, validando la existencia del dispositivo.
 func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 
 	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]
 
-	// ... (lógica para verificar si el dispositivo existe) ...
+	// Validamos PRIMERO si existe CUALQUIER instancia del dispositivo solicitado en el sistema.
+	_, _, deviceExists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+		return deviceName == d.Name
+	})
 
+	// Si no existe ninguna, el proceso debe ir a EXIT.
+	if !deviceExists {
+		slog.Error(fmt.Sprintf("Dispositivo de IO '%s' no encontrado en el sistema. Finalizando proceso.", deviceName), "PID", pcb.PID)
+		// Llamamos a EndProcess para mover el proceso a EXIT y notificar al planificador.
+		EndProcess(pcb, "Intento de uso de dispositivo de IO inexistente")
+		return // Importante terminar la ejecución aquí.
+	}
+
+	// Si el dispositivo existe, continuamos con la lógica normal para ver si hay uno libre.
 	device, deviceIndex, isFree := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name && d.IsFree
 	})
@@ -300,7 +320,10 @@ func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	device.IsFree = false
 	device.PID = pcb.PID
 	err := models.ConnectedDeviceList.Set(deviceIndex, device)
-	if err != nil { /* ... manejo de error ... */
+	if err != nil {
+		slog.Error("error al actualizar el estado del dispositivo", "error", err)
+		EndProcess(pcb, "Error interno del Kernel al asignar dispositivo")
+		return
 	}
 
 	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])

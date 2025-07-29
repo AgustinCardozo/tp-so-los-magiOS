@@ -10,57 +10,45 @@ import (
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 )
 
-func ExecuteIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	// Parámetros de la syscall
+// ExecuteIO ahora retorna un bool: true si el proceso debe finalizar.
+func ExecuteIO(pcb *models.PCB, syscallRequest models.SyscallRequest) bool {
 	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]
 
-	// 1. PRIMERO, verificar si el dispositivo existe ANTES de cualquier cambio de estado.
 	_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name
 	})
 
 	if !exists {
-		slog.Error(fmt.Sprintf("Dispositivo de IO '%s' no encontrado en el sistema. Finalizando proceso.", deviceName), "PID", pcb.PID)
-		EndProcess(pcb, fmt.Sprintf("Intento de uso de dispositivo inexistente: %s", deviceName))
-		return
+		slog.Error(fmt.Sprintf("Dispositivo de IO '%s' no encontrado. Proceso será finalizado.", deviceName), "PID", pcb.PID)
+		// No llamamos a EndProcess aquí. Solo retornamos true.
+		return true // Indicar al llamador que finalice el proceso.
 	}
 
-	// 2. Mover el proceso de EXECUTING a BLOCKED
+	// Si el dispositivo existe, la lógica continúa como antes.
 	models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
 	models.QueueBlocked.Add(pcb)
-	TransitionState(pcb, models.EstadoBlocked) // Actualizar estado y métricas
+	TransitionState(pcb, models.EstadoBlocked)
 
 	slog.Info(fmt.Sprintf("## (%d) - Bloqueado por IO: %s", pcb.PID, deviceName))
 
-	// 3. Lógica para asignar dispositivo o poner en espera
-	// Busca una instancia LIBRE de ese dispositivo.
 	device, deviceIndex, isFree := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 		return deviceName == d.Name && d.IsFree
 	})
 
 	if !isFree {
-		// No hay dispositivo libre, poner en espera.
 		slog.Debug(fmt.Sprintf("Dispositivo %s ocupado, PID %d en espera", deviceName, pcb.PID))
 		helpers.AddPidForDevice(deviceName, int(pcb.PID))
-		return
+	} else {
+		slog.Debug(fmt.Sprintf("Dispositivo %s libre, asignando a PID %d", deviceName, pcb.PID))
+		device.IsFree = false
+		device.PID = pcb.PID
+		models.ConnectedDeviceList.Set(deviceIndex, device)
+		sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
+		go DispatchIORequest(pcb.PID, sleepTime, device)
 	}
 
-	// Hay un dispositivo libre, asignarlo y despachar.
-	slog.Debug(fmt.Sprintf("Dispositivo %s libre, asignando a PID %d", deviceName, pcb.PID))
-	device.IsFree = false
-	device.PID = pcb.PID
-	err := models.ConnectedDeviceList.Set(deviceIndex, device)
-
-	if err != nil {
-		slog.Error("Error al marcar el dispositivo como ocupado", "error", err)
-		// Si falla, revertimos moviendo el proceso a EXIT.
-		EndProcess(pcb, "Error interno del Kernel al asignar dispositivo")
-		return
-	}
-
-	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
-	go DispatchIORequest(pcb.PID, sleepTime, device)
+	return false // El proceso no debe finalizar, solo se bloqueó.
 }
 
 func ExecuteDUMP(pcb *models.PCB, syscallRequest models.SyscallRequest) {
