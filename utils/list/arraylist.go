@@ -372,3 +372,13 @@ func (list *ArrayList[T]) GetAll() []T {
 	copy(itemsCopy, list.items)
 	return itemsCopy
 }
+
+// SetAll reemplaza todos los elementos de la lista con los del slice proporcionado.
+func (list *ArrayList[T]) SetAll(items []T) {
+	list.items = items
+}
+
+// Clear elimina todos los elementos de la lista.
+func (list *ArrayList[T]) Clear() {
+	list.items = make([]T, 0)
+}

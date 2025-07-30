@@ -1,6 +1,6 @@
 {
   "alpha": 0.5,
-  "initial_estimate": 10000,
+  "initial_estimate": 1000,
   "ip_kernel": "127.0.0.1",
   "ip_memory": "127.0.0.1",
   "log_level": "DEBUG",

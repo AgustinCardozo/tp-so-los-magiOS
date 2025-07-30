@@ -285,13 +285,13 @@ func UnblockSyscallBlocked(pid uint) (bool, bool, string) {
 	})
 
 	if found {
-		models.QueueBlocked.Remove(index)
+		_, success, err := MoveProcessToState(pid, models.EstadoReady, false)
+		if !success || err != nil {
+			return false, false, fmt.Sprintf("Error al mover proceso a READY: %v", err)
+		}
 		slog.Info(fmt.Sprintf("## (%d) finalizó IO y pasa a READY", pid))
-		TransitionState(pcb, models.EstadoReady)
-		AddProcessToReady(pcb)
-		return true, true, "" // success=true, movedToReady=true
+		return true, true, ""
 	}
-
 	// 2. Buscar en la cola de bloqueados y suspendidos.
 	pcb, index, found = models.QueueSuspBlocked.Find(func(pcb *models.PCB) bool {
 		return pcb.PID == pid

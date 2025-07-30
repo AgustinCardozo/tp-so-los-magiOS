@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	cpuModels "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
@@ -54,6 +56,25 @@ func SelectToExecute() bool {
 	if models.QueueReady.Size() == 0 {
 		models.SchedulerMutex.Unlock()
 		return false
+	}
+
+	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
+		allReadyProcesses := models.QueueReady.GetAll()
+		if len(allReadyProcesses) > 0 {
+			sort.Slice(allReadyProcesses, func(i, j int) bool {
+				if allReadyProcesses[i].RafagaEstimada == allReadyProcesses[j].RafagaEstimada {
+					return allReadyProcesses[i].PID < allReadyProcesses[j].PID
+				}
+				return allReadyProcesses[i].RafagaEstimada < allReadyProcesses[j].RafagaEstimada
+			})
+			models.QueueReady.SetAll(allReadyProcesses)
+			pids := make([]string, len(allReadyProcesses))
+			for i, p := range allReadyProcesses {
+				pids[i] = fmt.Sprintf("PID:%d RafagaEstimada:%f", p.PID, p.RafagaEstimada)
+			}
+			//Debug
+			slog.Info("Cola READY reordenada antes de selección", "procesos", strings.Join(pids, ", "))
+		}
 	}
 
 	// Buscamos una CPU libre.
@@ -137,45 +158,63 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu)
 	models.SchedulerMutex.Lock() // Tomamos el lock para todas las transiciones
-	// pcb.Mutex.Lock()
+
 	pcb.PC = result.PC
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
+		// 1. Guardamos la estimación anterior (Est(n)) antes de que se modifique.
+		estimacionAnterior := pcb.RafagaEstimada
+
+		// 2. Actualizamos la ráfaga real (R(n)) con el valor que retornó la CPU.
 		pcb.RafagaReal = result.ExecutionTimeMs
-		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
+
+		// 3. Calculamos la nueva estimación (Est(n+1)) usando la estimación ANTERIOR.
+		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*estimacionAnterior
+
+		// DEBUG (Opcional pero recomendado) Agrega un log para depurar y verificar los valores.
+		slog.Info("SJF Estimate updated", "PID", pcb.PID, "OldEst", estimacionAnterior, "RealBurst", pcb.RafagaReal, "NewEst", pcb.RafagaEstimada)
 	}
-	// pcb.Mutex.Unlock()
+
+	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
+		allReadyProcesses := models.QueueReady.GetAll()
+		sort.Slice(allReadyProcesses, func(i, j int) bool {
+			if allReadyProcesses[i].RafagaEstimada == allReadyProcesses[j].RafagaEstimada {
+				return allReadyProcesses[i].PID < allReadyProcesses[j].PID
+			}
+			return allReadyProcesses[i].RafagaEstimada < allReadyProcesses[j].RafagaEstimada
+		})
+		models.QueueReady.SetAll(allReadyProcesses)
+		pids := make([]string, len(allReadyProcesses))
+		for i, p := range allReadyProcesses {
+			pids[i] = fmt.Sprintf("PID:%d RafagaEstimada:%f", p.PID, p.RafagaEstimada)
+		}
+		//DEBUG
+		slog.Info("Cola READY reordenada después de ejecución", "procesos", strings.Join(pids, ", "))
+	}
 
 	switch result.StatusCodePCB {
+	case models.NeedReplan, models.NeedInterrupt:
+		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
+		MoveProcessToState(pcb.PID, models.EstadoReady, false)
+	case models.NeedFinish:
+		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
+		EndProcess(pcb, "Finalización solicitada por el proceso")
 	case models.NeedExecuteSyscall:
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
 
 		if result.SyscallRequest.Type == "IO" {
-			deviceName := result.SyscallRequest.Values[0]
-			_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-				return deviceName == d.Name
-			})
-
-			if exists {
-				ExecuteIO(pcb, result.SyscallRequest)
+			// 1. Usamos la función centralizada para mover el proceso a BLOCKED
+			movedPCB, success, err := MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
+			if !success || err != nil {
+				slog.Error("Error al mover proceso a BLOCKED por IO, finalizando...", "pid", pcb.PID, "error", err)
+				EndProcess(pcb, "Error de estado interno")
 			} else {
-				// Si el dispositivo no existe, el proceso va a EXIT.
-				slog.Error("Dispositivo de IO no encontrado. Finalizando proceso.", "PID", pcb.PID, "device", deviceName)
-				EndProcess(pcb, "Dispositivo de IO no encontrado")
+				// 2. Ahora llamamos a la lógica que despacha la IO (sin cambiar estado)
+				HandleIODispatch(movedPCB, result.SyscallRequest)
 			}
 		}
 		if result.SyscallRequest.Type == "DUMP_MEMORY" {
 			ExecuteDUMP(pcb, result.SyscallRequest)
 		}
-
-	case models.NeedFinish:
-		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
-		EndProcess(pcb, "Finalización solicitada por el proceso")
-
-	case models.NeedReplan, models.NeedInterrupt:
-		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
-		models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
-		TransitionState(pcb, models.EstadoReady)
-		AddProcessToReady(pcb)
 	}
 
 	models.SchedulerMutex.Unlock()
@@ -257,29 +296,29 @@ func StartSuspensionTimer(pcb *models.PCB) {
 func AddProcessToReady(pcb *models.PCB) {
 	switch models.KernelConfig.SchedulerAlgorithm {
 	case "FIFO":
-		// LOG DE DEPURACIÓN AÑADIDO
-		//slog.Info("--- AddProcessToReady ---", "PID a agregar", pcb.PID, "Cola READY ANTES", models.QueueReady.GetAll())
-
 		models.QueueReady.Add(pcb)
 
-		// LOG DE DEPURACIÓN AÑADIDO
-		//slog.Info("--- AddProcessToReady ---", "PID agregado", pcb.PID, "Cola READY DESPUÉS", models.QueueReady.GetAll())
+	case "SJF", "SRT":
+		// 1. Añadimos el nuevo proceso al final, sin lógica manual.
+		models.QueueReady.Add(pcb)
 
-	case "SJF", "SRT": // Inserto ordenadamente en la cola READY, ordenada por Rafaga ascendente
-		procesoInsertado := false
-		for i := 0; i < models.QueueReady.Size(); i++ {
-			procesoIterado, _ := models.QueueReady.Get(i)
-			if pcb.RafagaEstimada < procesoIterado.RafagaEstimada {
-				models.QueueReady.Insert(i, pcb) // Inserto el proceso en la posición i
-				procesoInsertado = true
-				break
-			}
+		// 2. Obtenemos una copia de todos los procesos en la cola READY.
+		allReadyProcesses := models.QueueReady.GetAll()
+
+		// 3. Ordenamos la copia usando la función nativa de Go
+		sort.Slice(allReadyProcesses, func(i, j int) bool {
+			// Criterio: Ráfaga estimada más corta primero.
+			return allReadyProcesses[i].RafagaEstimada < allReadyProcesses[j].RafagaEstimada
+		})
+
+		// 4. Reemplazamos la cola vieja por la nueva, ya ordenada.
+		models.QueueReady.SetAll(allReadyProcesses)
+		////DEBUG
+		pids := make([]string, len(allReadyProcesses))
+		for i, p := range allReadyProcesses {
+			pids[i] = fmt.Sprintf("PID:%d RafagaEstimada:%f", p.PID, p.RafagaEstimada)
 		}
-
-		if !procesoInsertado { // Si no se insertó antes, lo agrego al final
-			models.QueueReady.Add(pcb)
-		}
-
+		slog.Info("Cola READY reordenada", "procesos", strings.Join(pids, ", "))
 	}
 	NotifyToReady()
 }
