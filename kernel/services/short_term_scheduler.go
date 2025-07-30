@@ -18,95 +18,109 @@ import (
 // INICIA PLANIFICADOR DE CORTO PLAZO
 func StartShortTermScheduler() {
 	for {
-		<-models.NotifyReady // Espera bloqueado hasta recibir señal
-		if models.PlanningMutex.TryLock() {
-			// Bucle para llenar todas las CPUs libres
-			for models.QueueReady.Size() > 0 {
-				ok := SelectToExecute()
-				if !ok {
-					break
-				}
+		// 1. Espera la señal de que hay algo en la cola de READY.
+		<-models.NotifyReady
+
+		// 2. Intenta planificar TODOS los procesos que pueda.
+		//    El bucle se encarga de llenar las CPUs libres.
+		for {
+			// SelectToExecute ya usa SchedulerMutex internamente,
+			// por lo que es seguro llamarlo en un bucle.
+			// La función devuelve 'false' si no hay CPUs libres o no hay procesos en READY.
+			ok := SelectToExecute()
+			if !ok {
+				break // Sale del bucle si no hay más nada que planificar.
 			}
-			models.PlanningMutex.Unlock() // Liberamos cuando terminamos la ola.
 		}
 	}
 }
 
-// Se activa cuando hay un proceso en la cola de READY.
-// 1.Busca una CPU libre -> 2. aca un proceso de la cola de READY -> 3.Trnasiciona el estado a EXEC -> 4.Marca CPU como ocupada
-// 5. Ejecuta el proceso en otra Goroutine -> 6. Al finalizar el proceso (o ser interrumpido), libera la CPU
+// SelectToExecute decide qué proceso ejecutar o si debe interrumpir uno existente.
+// Es la función central del planificador de corto plazo.
 func SelectToExecute() bool {
+	// Variables para guardar la decisión de interrupción.
+	var (
+		interrupt      bool = false
+		pidToInterrupt uint
+		cpuPort        int
+		cpuIp          string
+	)
+
+	// --- INICIO DE LA SECCIÓN CRÍTICA ---
+	// Tomamos el lock para leer el estado del sistema y decidir.
 	models.SchedulerMutex.Lock()
-	defer models.SchedulerMutex.Unlock()
 
-	slog.Debug("Buscando CPU libre para ejecutar proceso...")
-	// Buscamos una CPU disponible para ejecutar nuestro proceso
-	cpu, ok := models.ConnectedCpuMap.GetFirstFree()
+	// Si no hay procesos listos para ejecutar, no hay nada que hacer.
+	if models.QueueReady.Size() == 0 {
+		models.SchedulerMutex.Unlock()
+		return false
+	}
 
-	// Si no hay CPU libre Y el algoritmo es SRT, verificamos si podemos desalojar a alguien
-	if !ok && models.KernelConfig.SchedulerAlgorithm == "SRT" {
+	// Buscamos una CPU libre.
+	cpu, cpuIsFree := models.ConnectedCpuMap.GetFirstFree()
 
-		// Obtenemos el proceso más corto de la cola READY
+	// CASO 1: HAY CPU LIBRE
+	if cpuIsFree {
+		pcb, err := models.QueueReady.Get(0)
+		if err != nil {
+			slog.Warn("Error obteniendo proceso de la cola READY:", "error", err)
+			models.SchedulerMutex.Unlock()
+			return false
+		}
+
+		// Movemos el proceso de READY a EXEC.
+		models.QueueReady.Remove(0)
+		TransitionState(pcb, models.EstadoExecuting)
+		models.QueueExec.Add(pcb)
+
+		CPUID := assignProcessToCPU(pcb, cpu)
+
+		// Liberamos el lock ANTES de iniciar la goroutine que hará la llamada de red.
+		models.SchedulerMutex.Unlock()
+
+		go runProcessInCPU(pcb, *cpu, CPUID)
+		return true // Se planificó un proceso.
+	}
+
+	// CASO 2: NO HAY CPU LIBRE, PERO EL ALGORITMO ES SRT (preemptivo)
+	if !cpuIsFree && models.KernelConfig.SchedulerAlgorithm == "SRT" {
 		procesoMasCortoEnReady, err := models.QueueReady.Get(0) // La cola ya está ordenada
 		if err != nil {
-			return false // No hay procesos en READY, no hacemos nada
+			models.SchedulerMutex.Unlock()
+			return false // No hay procesos en READY.
 		}
 
-		// Buscamos al proceso en ejecución con la ráfaga restante más larga
 		processToInterrupt := GetPCBConMayorRafagaRestante()
-		if processToInterrupt == nil {
-			return false // No hay nadie ejecutando para interrumpir
-		}
+		if processToInterrupt != nil {
+			rafagaRestante := processToInterrupt.RafagaEstimada - processToInterrupt.RafagaReal
 
-		rafagaRestante := processToInterrupt.RafagaEstimada - processToInterrupt.RafagaReal
-
-		slog.Debug("SRT: No hay CPU libre. Verificando desalojo.", "proceso_nuevo", procesoMasCortoEnReady.PID, "estimacion_nuevo", procesoMasCortoEnReady.RafagaEstimada)
-		slog.Debug("SRT: Comparando.", "proceso_en_cpu", processToInterrupt.PID, "rafaga_restante", rafagaRestante)
-
-		// Si el proceso en CPU ya terminó su ráfaga (o está a punto de), no tiene sentido desalojarlo.
-		if rafagaRestante <= 0 {
-			slog.Debug("SRT: No se desaloja porque al proceso en CPU no le queda ráfaga.")
-			return false // No se puede desalojar
-		}
-
-		// Si el proceso más corto en READY es más corto que lo que le falta al que está en EXEC...
-		if procesoMasCortoEnReady.RafagaEstimada < rafagaRestante {
-			slog.Warn("SRT: DECISIÓN: ¡Interrumpir!", "proceso_a_desalojar", processToInterrupt.PID)
-			cpuAInterrumpir := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
-			if cpuAInterrumpir != nil { // Asegurarse que la CPU fue encontrada
-				SendInterruption(processToInterrupt.PID, cpuAInterrumpir.Port, cpuAInterrumpir.Ip)
-			} else {
-				slog.Error("SRT: No se encontró la CPU para el proceso a desalojar", "pid", processToInterrupt.PID)
+			if procesoMasCortoEnReady.RafagaEstimada < rafagaRestante {
+				cpuAInterrumpir := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
+				if cpuAInterrumpir != nil {
+					// Guardamos la decisión y los datos necesarios.
+					interrupt = true
+					pidToInterrupt = processToInterrupt.PID
+					cpuPort = cpuAInterrumpir.Port
+					cpuIp = cpuAInterrumpir.Ip
+				}
 			}
-			return false // No ejecutamos nada ahora, esperamos la interrupción
 		}
 	}
 
-	if !ok {
-		slog.Debug("No hay CPU disponible y no se puede desalojar.")
-		return false // No hay CPU libre, no se puede ejecutar un proceso
+	// Liberamos el lock después de tomar la decisión.
+	models.SchedulerMutex.Unlock()
+	// --- FIN DE LA SECCIÓN CRÍTICA ---
+
+	// --- ACCIÓN FUERA DEL LOCK ---
+	// Si se decidió interrumpir, hacemos la llamada de red ahora.
+	if interrupt {
+		slog.Warn("SRT: DECISIÓN: ¡Interrumpir!", "proceso_a_desalojar", pidToInterrupt)
+		SendInterruption(pidToInterrupt, cpuPort, cpuIp)
 	}
 
-	// LOG DE DEPURACIÓN AÑADIDO
-	//slog.Info("--- SelectToExecute ---", "Decidiendo qué ejecutar. Cola READY actual", models.QueueReady.GetAll())
-
-	pcb, err := models.QueueReady.Get(0)
-
-	if err != nil {
-		slog.Warn("Error obteniendo proceso de la cola READY:", "error", err)
-		return false //Error al obtener el proceso
-	}
-	//Lo saca de la cola READY. Ya está listo para ejecutarse.
-	models.QueueReady.Remove(0)
-	TransitionState(pcb, models.EstadoExecuting)
-	//Lo pasamos a la cola de EXECUTING
-	models.QueueExec.Add(pcb)
-
-	CPUID := assignProcessToCPU(pcb, cpu)
-
-	go runProcessInCPU(pcb, *cpu, CPUID)
-
-	return true
+	// Devolvemos false porque no se planificó un nuevo proceso,
+	// solo (posiblemente) se envió una interrupción.
+	return false
 }
 
 // Asigna el proceso a la CPU
@@ -122,16 +136,14 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	result := ExecuteProcess(pcb, cpu)
-
-	pcb.Mutex.Lock()
+	models.SchedulerMutex.Lock() // Tomamos el lock para todas las transiciones
+	// pcb.Mutex.Lock()
 	pcb.PC = result.PC
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
 		pcb.RafagaReal = result.ExecutionTimeMs
 		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*pcb.RafagaEstimada
 	}
-	pcb.Mutex.Unlock()
-
-	models.SchedulerMutex.Lock() // Tomamos el lock para todas las transiciones
+	// pcb.Mutex.Unlock()
 
 	switch result.StatusCodePCB {
 	case models.NeedExecuteSyscall:
@@ -213,25 +225,33 @@ func ExecuteProcess(pcb *models.PCB, cpu cpuModels.CpuN) models.PCBExecuteReques
 func StartSuspensionTimer(pcb *models.PCB) {
 	slog.Debug("Timer iniciado para posible suspensión de proceso", "PID", pcb.PID)
 
-	time.Sleep(time.Duration(models.KernelConfig.SuspensionTime) * time.Millisecond)
+	// Se lanza el temporizador en una nueva goroutine para no bloquear al planificador.
+	go func() {
+		// 1. La goroutine espera en segundo plano.
+		time.Sleep(time.Duration(models.KernelConfig.SuspensionTime) * time.Millisecond)
 
-	//pcb.Mutex.Lock()
-	//defer pcb.Mutex.Unlock()
+		// 2. Cuando despierta, TOMA EL LOCK para trabajar de forma segura.
+		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock() // Asegura que el lock se libere al salir.
 
-	// Si todavía está en estado BLOCKED, debe pasar a SUSP.BLOCKED
-	if pcb.EstadoActual == models.EstadoBlocked {
-		// Pasamos a SUSP.BLOCKED
-		slog.Info(fmt.Sprintf("## (%d) - Proceso pasa a SUSP.BLOCKED", pcb.PID))
-		TransitionState(pcb, models.EstadoSuspendidoBlocked)
+		// 3. Verifica si el proceso AÚN está en BLOCKED.
+		//    (Pudo haber sido desbloqueado mientras el timer corría).
+		if pcb.EstadoActual == models.EstadoBlocked {
 
-		index := findProcessIndexByPID(models.QueueBlocked, pcb.PID)
-		if index != -1 {
-			models.QueueBlocked.Remove(index)
+			// 4. Si sigue bloqueado, se realiza la transición a SUSPENDED_BLOCKED.
+			TransitionState(pcb, models.EstadoSuspendidoBlocked)
+
+			// 5. Se mueve de la cola de BLOCKED a SUSP_BLOCKED.
+			index := findProcessIndexByPID(models.QueueBlocked, pcb.PID)
+			if index != -1 {
+				models.QueueBlocked.Remove(index)
+			}
+			models.QueueSuspBlocked.Add(pcb)
+
+			// 6. Se notifica al planificador de mediano plazo que tiene trabajo que hacer.
+			NotifyToMediumScheduler()
 		}
-
-		models.QueueSuspBlocked.Add(pcb)
-		NotifyToMediumScheduler()
-	}
+	}() // Se ejecuta la función anónima.
 }
 
 func AddProcessToReady(pcb *models.PCB) {

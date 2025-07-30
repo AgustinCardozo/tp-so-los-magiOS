@@ -221,8 +221,8 @@ func TransitionState(pcb *models.PCB, newState models.Estado) {
 		return
 	}
 
-	pcb.Mutex.Lock()
-	defer pcb.Mutex.Unlock()
+	// pcb.Mutex.Lock()
+	// defer pcb.Mutex.Unlock()
 
 	// Solo actualizamos las métricas si venimos de un estado anterior válido.
 	if oldState != "" {

@@ -18,7 +18,7 @@ import (
 )
 
 func DispatchIORequest(pid uint, timeSleep int, device ioModel.Device) error {
-	//Crea y codifica la request
+	// Crea y codifica la request
 	var request = models.DeviceRequest{Pid: pid, SuspensionTime: timeSleep}
 	body, err := json.Marshal(request)
 	if err != nil {
@@ -29,32 +29,56 @@ func DispatchIORequest(pid uint, timeSleep int, device ioModel.Device) error {
 	slog.Info(fmt.Sprintf("## (%d) - Enviando solicitud de IO a %s", pid, device.Name))
 	_, err = client.DoRequest(device.Port, device.Ip, "POST", "io", body)
 
-	// Si DoRequest devuelve un error, el dispositivo está caído.
+	// Si DoRequest devuelve un error, es porque el dispositivo está caído o inaccesible.
 	if err != nil {
 		slog.Error(fmt.Sprintf("Error de conexión con dispositivo de IO %s", device.Name), "pid", pid, "error", err)
 
+		// Se toma el lock para modificar el estado del sistema de forma atómica.
 		models.SchedulerMutex.Lock()
 		defer models.SchedulerMutex.Unlock()
 
-		// Finalizamos el proceso que intentaba usar el dispositivo caído.
+		// 1. Remover el dispositivo caído de la lista de conectados del kernel.
+		// Esto previene que el planificador intente volver a usarlo.
+		models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
+			return d.Port == device.Port
+		})
+		slog.Warn("Dispositivo caído detectado. Eliminado de la lista de conectados.", "device_name", device.Name, "port", device.Port)
+
+		// 2. Finalizar el proceso que originó el error.
 		pcb, _, found := FindPCBInAnyQueue(pid)
 		if found {
-			// Antes de finalizar el proceso, buscamos si estaba ocupando una CPU.
-			// NOTA: Esta lógica asume que un proceso que pide IO viene de EXEC.
-			cpuID, cpuFound := models.ConnectedCpuMap.FindCPUByPID(pid)
-			if cpuFound {
-				slog.Debug("Liberando CPU debido a fallo de IO.", "pid", pid, "cpu_id", cpuID)
-				models.ConnectedCpuMap.MarkAsFree(cpuID)
-			}
-
 			EndProcess(pcb, "Fallo de comunicación con dispositivo de IO")
-
-			// Como liberamos una CPU y un proceso fue a EXIT, notificamos a ambos planificadores.
-			NotifyToReady()
-			StartLongTermScheduler()
 		}
+
+		// 3. Verificar si quedan otras instancias de este tipo de dispositivo.
+		_, _, remainingInstanceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+			return d.Name == device.Name
+		})
+
+		// 4. Si era el último, finalizar a TODOS los demás procesos que estaban en la cola de espera.
+		if !remainingInstanceFound {
+			slog.Warn("Era la última instancia del dispositivo. Finalizando procesos huérfanos en espera...", "device_name", device.Name)
+
+			waitingPids, pidsFound := helpers.GetPidsForDevice(device.Name)
+			if pidsFound {
+				for _, waitingPid := range waitingPids {
+					// Nos aseguramos de no intentar finalizar un proceso que ya se está tratando.
+					if uint(waitingPid) != pid {
+						EndProcessByPID(uint(waitingPid), fmt.Sprintf("Dispositivo %s ya no existe en el sistema", device.Name))
+					}
+				}
+				// Se limpia la lista de espera para este tipo de dispositivo.
+				helpers.RemoveDeviceFromWaiting(device.Name)
+			}
+		}
+
+		// 5. Notificar a los planificadores para que procesen los cambios de estado (nuevos EXIT, posibles CPU libres).
+		StartLongTermScheduler()
+		NotifyToReady()
+
 		return err
 	}
+
 	return nil
 }
 

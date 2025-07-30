@@ -129,17 +129,16 @@ func GetCpuMapHandlers() func(http.ResponseWriter, *http.Request) {
 	}
 }
 
+// FinishDeviceHandler maneja la desconexión notificada de un dispositivo de I/O.
 func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
-		models.SchedulerMutex.Lock()
-		defer models.SchedulerMutex.Unlock()
-
 		var req ioModel.DeviceResponse
 		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {
 			http.Error(writer, "Request inválida", http.StatusBadRequest)
 			return
 		}
 
+		// Solo actuamos si es una señal de desconexión "KILL"
 		if req.Reason != "KILL" {
 			writer.WriteHeader(http.StatusOK)
 			return
@@ -147,43 +146,46 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 
 		slog.Warn("Señal de desconexión recibida del dispositivo.", "device_name", req.Name, "port", req.Port)
 
-		// 1. Buscar el dispositivo para saber qué PID lo estaba usando.
+		// --- INICIO DE LA SECCIÓN CRÍTICA ---
+		// Tomamos el lock para modificar el estado del sistema de forma segura.
+		models.SchedulerMutex.Lock()
+
+		// Toda la lógica de limpieza de procesos y listas va aquí DENTRO del lock.
 		device, _, found := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 			return d.Port == req.Port
 		})
 
-		// 2. Si un proceso lo estaba usando, finalizarlo usando el servicio EndProcess.
 		if found && !device.IsFree {
 			services.EndProcessByPID(device.PID, fmt.Sprintf("Dispositivo %s desconectado durante uso", device.Name))
 		}
 
-		// 3. Remover el dispositivo de la lista de conectados.
 		models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
 			return d.Port == req.Port
 		})
 
-		// 4. Verificar si quedan otras instancias del dispositivo.
 		_, _, remainingInstanceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 			return d.Name == req.Name
 		})
 
-		// 5. Si era el último, finalizar SÓLO a los procesos que están en BLOCKED esperando.
 		if !remainingInstanceFound {
 			slog.Warn("Era la última instancia del dispositivo. Finalizando todos los procesos huérfanos...", "device_name", req.Name)
-
 			waitingPids, pidsFound := helpers.GetPidsForDevice(req.Name)
 			if pidsFound {
 				for _, pid := range waitingPids {
-					slog.Info("Finalizando proceso huérfano en espera", "pid", pid)
 					services.EndProcessByPID(uint(pid), fmt.Sprintf("Dispositivo %s ya no existe en el sistema", req.Name))
 				}
-				// Limpiamos la lista de espera DESPUÉS de haber procesado a todos los PIDs.
 				helpers.RemoveDeviceFromWaiting(req.Name)
 			}
 		}
 
-		// 6. Notificar al planificador de largo plazo para que procese las finalizaciones.
 		services.StartLongTermScheduler()
+
+		// ¡CLAVE! Liberamos el lock ANTES de la operación de red.
+		models.SchedulerMutex.Unlock()
+		// --- FIN DE LA SECCIÓN CRÍTICA ---
+
+		// Ahora, con el sistema ya desbloqueado, respondemos.
+		// Si esta operación se bloquea, no importa, el kernel sigue funcionando.
 		writer.WriteHeader(http.StatusOK)
 	}
 }
