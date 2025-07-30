@@ -49,7 +49,7 @@ func longTermScheduler() {
 		if areAllQueuesEmpty() {
 			slog.Info("Todas las colas de procesos están vacías. Finalizando ejecución del Kernel.")
 			models.Done <- true // Envía la señal para terminar el programa.
-			return             // Termina la goroutine del planificador.
+			return              // Termina la goroutine del planificador.
 		}
 
 		// 4. Si no hemos terminado, intentamos admitir nuevos procesos
@@ -58,7 +58,7 @@ func longTermScheduler() {
 			NotifyToMediumScheduler()
 			continue // Vuelve al inicio para esperar la próxima señal
 		}
-		
+
 		if models.QueueNew.Size() > 0 {
 			runScheduler()
 		}
@@ -66,7 +66,6 @@ func longTermScheduler() {
 }
 
 func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
-	models.SchedulerMutex.Lock()
 
 	success, err := requestMemorySpace(process.PID, process.Size)
 	if err != nil {
@@ -96,6 +95,8 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 		slog.Error("Error enviando request a Memoria", "error", err)
 		return
 	}
+	models.SchedulerMutex.Lock()
+	defer models.SchedulerMutex.Unlock()
 
 	index := findProcessIndexByPID(fromQueue, process.PID)
 	if index != -1 {
@@ -103,8 +104,6 @@ func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
 	}
 	TransitionState(process, models.EstadoReady)
 	AddProcessToReady(process)
-	models.SchedulerMutex.Unlock()
-	NotifyToReady()
 }
 
 func findProcessIndexByPID(queue *list.ArrayList[*models.PCB], pid uint) int {
@@ -133,10 +132,8 @@ func scheduleFIFO() {
 	if models.QueueNew.Size() == 0 {
 		return
 	}
-
 	pcb, _ := models.QueueNew.Get(0)
-	process := pcb
-	admitProcess(process, models.QueueNew)
+	admitProcess(pcb, models.QueueNew)
 }
 
 func scheduleShortestFirst() {

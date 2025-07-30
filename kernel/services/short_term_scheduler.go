@@ -121,9 +121,8 @@ func assignProcessToCPU(pcb *models.PCB, cpu *cpuModels.CpuN) string {
 }
 
 func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
-	result := ExecuteProcess(pcb, cpu) // Ejecuta en CPU y obtiene el resultado
+	result := ExecuteProcess(pcb, cpu)
 
-	// Actualizar PC y métricas (dentro del lock para consistencia)
 	pcb.Mutex.Lock()
 	pcb.PC = result.PC
 	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
@@ -132,50 +131,44 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	}
 	pcb.Mutex.Unlock()
 
-	// Manejar el resultado de la ejecución
+	models.SchedulerMutex.Lock() // Tomamos el lock para todas las transiciones
+
 	switch result.StatusCodePCB {
 	case models.NeedExecuteSyscall:
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
-		models.SchedulerMutex.Lock()
 
 		if result.SyscallRequest.Type == "IO" {
 			deviceName := result.SyscallRequest.Values[0]
 			_, _, exists := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
 				return deviceName == d.Name
 			})
-			if !exists {
+
+			if exists {
+				ExecuteIO(pcb, result.SyscallRequest)
+			} else {
+				// Si el dispositivo no existe, el proceso va a EXIT.
 				slog.Error("Dispositivo de IO no encontrado. Finalizando proceso.", "PID", pcb.PID, "device", deviceName)
-				TransitionState(pcb, models.EstadoExit)
 				EndProcess(pcb, "Dispositivo de IO no encontrado")
-				return
 			}
-			ExecuteIO(pcb, result.SyscallRequest)
 		}
 		if result.SyscallRequest.Type == "DUMP_MEMORY" {
 			ExecuteDUMP(pcb, result.SyscallRequest)
 		}
-		models.SchedulerMutex.Unlock()
 
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
-		models.SchedulerMutex.Lock()
 		EndProcess(pcb, "Finalización solicitada por el proceso")
-		models.SchedulerMutex.Unlock()
 
 	case models.NeedReplan, models.NeedInterrupt:
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
-		models.SchedulerMutex.Lock()
 		models.QueueExec.RemoveWhere(func(p *models.PCB) bool { return p.PID == pcb.PID })
 		TransitionState(pcb, models.EstadoReady)
 		AddProcessToReady(pcb)
-		models.SchedulerMutex.Unlock()
 	}
 
-	// Esta es la ÚNICA salida de la función. Se ejecuta para CUALQUIER caso.
-	// Liberar la CPU y notificar al planificador ahora es parte de la operación atómica.
+	models.SchedulerMutex.Unlock()
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
 	NotifyToReady()
-
 }
 
 func ExecuteProcess(pcb *models.PCB, cpu cpuModels.CpuN) models.PCBExecuteRequest {
@@ -268,6 +261,7 @@ func AddProcessToReady(pcb *models.PCB) {
 		}
 
 	}
+	NotifyToReady()
 }
 
 func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {

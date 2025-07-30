@@ -28,8 +28,8 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 		success, pidThatFinished := services.FinishDevice(req.Port)
 		if !success {
 			slog.Error("No se encontró el dispositivo para marcar como libre", "port", req.Port)
-			http.Error(writer, "Dispositivo no encontrado", http.StatusInternalServerError)
 			models.SchedulerMutex.Unlock()
+			http.Error(writer, "Dispositivo no encontrado", http.StatusInternalServerError)
 			return
 		}
 
@@ -46,69 +46,77 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 		// 3. Busca si hay otro proceso esperando por este tipo de dispositivo.
 		slog.Debug("Buscando próximo proceso en espera para el dispositivo", "device_name", req.Name)
 		nextPid, found := helpers.GetAndRemoveOnePidForDevice(req.Name)
-
-		if found {
-			slog.Info("Iniciando E/S para el siguiente proceso en espera", "pid", nextPid, "device", req.Name)
-
-			pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(nextPid))
-			if !pcbFound {
-				slog.Error("No se pudo encontrar el PCB del proceso en espera", "pid", nextPid)
-				models.SchedulerMutex.Unlock()
-				// Opcional: Devolver el PID a la cola de espera aquí.
-				if processMovedToReady {
-					services.NotifyToReady()
-				}
-				writer.WriteHeader(http.StatusOK)
-				return
-			}
-
-			deviceToUse, deviceIndex, deviceFound := models.ConnectedDeviceList.Find(func(d ioModels.Device) bool {
-				return d.Name == req.Name && d.IsFree
-			})
-			if !deviceFound {
-				slog.Error("No se encontró un dispositivo libre, aunque debería haber uno.", "device_name", req.Name)
-				models.SchedulerMutex.Unlock()
-				if processMovedToReady {
-					services.NotifyToReady()
-				}
-				writer.WriteHeader(http.StatusOK)
-				return
-			}
-
-			deviceToUse.IsFree = false
-			deviceToUse.PID = uint(nextPid)
-			if err := models.ConnectedDeviceList.Set(deviceIndex, deviceToUse); err != nil {
-				slog.Error("error al actualizar el estado del dispositivo", "error", err)
-				models.SchedulerMutex.Unlock()
-				if processMovedToReady {
-					services.NotifyToReady()
-				}
-				writer.WriteHeader(http.StatusOK)
-				return
-			}
-
-			sleepTime, err := strconv.Atoi(pcb.LastSyscallParams[1])
-			if err != nil {
-				slog.Error("Error al convertir el tiempo de sleep para el siguiente proceso en IO", "pid", nextPid, "error", err)
-				services.EndProcess(pcb, "Error en parámetros de IO")
-				models.SchedulerMutex.Unlock()
-				if processMovedToReady {
-					services.NotifyToReady()
-				}
-				writer.WriteHeader(http.StatusOK)
-				return
-			}
-
-			// Se libera el lock ANTES de lanzar la goroutine.
-			models.SchedulerMutex.Unlock()
-			go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
-
-		} else {
+		if !found {
 			slog.Debug("No hay más procesos esperando por este dispositivo.", "device_name", req.Name)
 			models.SchedulerMutex.Unlock()
+
+			if processMovedToReady {
+				services.NotifyToReady()
+			}
+			writer.WriteHeader(http.StatusOK)
+			return
 		}
 
-		// Notificar al planificador de corto plazo si es necesario, DESPUÉS de liberar el lock.
+		slog.Info("Iniciando E/S para el siguiente proceso en espera", "pid", nextPid, "device", req.Name)
+		pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(nextPid))
+
+		if !pcbFound {
+			slog.Error("No se pudo encontrar el PCB del proceso en espera", "pid", nextPid)
+			models.SchedulerMutex.Unlock()
+			if processMovedToReady {
+				services.NotifyToReady()
+			}
+			writer.WriteHeader(http.StatusOK)
+			return
+		}
+
+		// Esto previene que el planificador de CP lo mueva a EXEC por error.
+		if pcb.EstadoActual != models.EstadoBlocked {
+			slog.Warn("Proceso en espera de IO no estaba en BLOCKED. Corrigiendo estado.", "pid", pcb.PID, "estado_actual", pcb.EstadoActual)
+			services.MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
+		}
+
+		deviceToUse, deviceIndex, deviceFound := models.ConnectedDeviceList.Find(func(d ioModels.Device) bool {
+			return d.Name == req.Name && d.IsFree
+		})
+
+		if !deviceFound {
+			slog.Error("No se encontró un dispositivo libre, aunque debería haber uno.", "device_name", req.Name)
+			models.SchedulerMutex.Unlock()
+			if processMovedToReady {
+				services.NotifyToReady()
+			}
+			writer.WriteHeader(http.StatusOK)
+			return
+		}
+
+		deviceToUse.IsFree = false
+		deviceToUse.PID = uint(nextPid)
+		if err := models.ConnectedDeviceList.Set(deviceIndex, deviceToUse); err != nil {
+			slog.Error("Error al actualizar el estado del dispositivo", "error", err)
+			models.SchedulerMutex.Unlock()
+			if processMovedToReady {
+				services.NotifyToReady()
+			}
+			writer.WriteHeader(http.StatusOK)
+			return
+		}
+
+		sleepTime, err := strconv.Atoi(pcb.LastSyscallParams[1])
+		if err != nil {
+			services.EndProcess(pcb, "Error en parámetros de IO")
+			models.SchedulerMutex.Unlock()
+			if processMovedToReady {
+				services.NotifyToReady()
+			}
+			writer.WriteHeader(http.StatusOK)
+			return
+		}
+
+		models.SchedulerMutex.Unlock()
+
+		go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
+
 		if processMovedToReady {
 			services.NotifyToReady()
 		}
@@ -116,7 +124,6 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 		writer.WriteHeader(http.StatusOK)
 	}
 }
-
 func ProcessNextWaitingDevice(request ioModels.DeviceResponse, writer http.ResponseWriter) {
 	pidWaiting, isSuccess := helpers.GetAndRemoveOnePidForDevice(request.Name)
 

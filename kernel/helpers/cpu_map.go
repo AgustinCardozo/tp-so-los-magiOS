@@ -93,3 +93,14 @@ func (sMap *CpuMap) FreeCPU() bool {
 	}
 	return false
 }
+
+func (sMap *CpuMap) FindCPUByPID(pid uint) (string, bool) {
+	sMap.mx.Lock()
+	defer sMap.mx.Unlock()
+	for id, cpu := range sMap.M {
+		if cpu.PIDExecuting == pid {
+			return id, true
+		}
+	}
+	return "", false
+}

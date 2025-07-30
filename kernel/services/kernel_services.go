@@ -27,18 +27,31 @@ func DispatchIORequest(pid uint, timeSleep int, device ioModel.Device) error {
 	}
 
 	slog.Info(fmt.Sprintf("## (%d) - Enviando solicitud de IO a %s", pid, device.Name))
-
 	_, err = client.DoRequest(device.Port, device.Ip, "POST", "io", body)
 
 	// Si DoRequest devuelve un error, el dispositivo está caído.
 	if err != nil {
 		slog.Error(fmt.Sprintf("Error de conexión con dispositivo de IO %s", device.Name), "pid", pid, "error", err)
+
 		models.SchedulerMutex.Lock()
 		defer models.SchedulerMutex.Unlock()
+
 		// Finalizamos el proceso que intentaba usar el dispositivo caído.
 		pcb, _, found := FindPCBInAnyQueue(pid)
-		if found && pcb.EstadoActual == models.EstadoBlocked {
+		if found {
+			// Antes de finalizar el proceso, buscamos si estaba ocupando una CPU.
+			// NOTA: Esta lógica asume que un proceso que pide IO viene de EXEC.
+			cpuID, cpuFound := models.ConnectedCpuMap.FindCPUByPID(pid)
+			if cpuFound {
+				slog.Debug("Liberando CPU debido a fallo de IO.", "pid", pid, "cpu_id", cpuID)
+				models.ConnectedCpuMap.MarkAsFree(cpuID)
+			}
+
 			EndProcess(pcb, "Fallo de comunicación con dispositivo de IO")
+
+			// Como liberamos una CPU y un proceso fue a EXIT, notificamos a ambos planificadores.
+			NotifyToReady()
+			StartLongTermScheduler()
 		}
 		return err
 	}
