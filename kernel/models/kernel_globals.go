@@ -57,12 +57,15 @@ type PCB struct {
 	MT               map[Estado]time.Duration
 	EstadoActual     Estado
 	UltimoCambio     time.Time
+	BurstStartTime   time.Time
 	PseudocodePath   string
 	RafagaReal       float32
 	Size             int
 	RafagaEstimada   float32
 	PendingIoRequest *SyscallRequest
+	SwapRequested    bool // Flag para controlar las solicitudes de SWAP
 	Mutex            sync.Mutex
+	SuspensionTimer  *time.Timer
 }
 
 // --- Estructuras de Comunicación y Syscalls ---
@@ -87,6 +90,7 @@ type PCBExecuteRequest struct {
 	PC             int
 	StatusCodePCB  StatusCodePCB
 	SyscallRequest SyscallRequest
+	ExecutionTime  float32 `json:"execution_time"`
 }
 
 type MemoryRequest struct {

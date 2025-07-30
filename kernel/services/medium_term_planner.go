@@ -38,28 +38,47 @@ func MediumTermScheduler() {
 // --- Lógica de Suspensión (SWAP-OUT) ---
 
 func handleSuspendedBlocked() {
-	pcb, err := models.QueueSuspBlocked.Dequeue()
-	if err != nil {
-		slog.Warn("PMP: Se intentó procesar SUSP_BLOCKED pero la cola estaba vacía.")
+	var pcbToSwap *models.PCB = nil
+
+	// Buscamos un proceso que necesite ser swapeado sin quitarlo de la cola.
+	allSuspended := models.QueueSuspBlocked.GetAll()
+
+	for _, pcb := range allSuspended {
+		pcb.Mutex.Lock()
+		if !pcb.SwapRequested {
+			pcb.SwapRequested = true // Lo marcamos para que no se vuelva a procesar
+			pcbToSwap = pcb
+			pcb.Mutex.Unlock()
+			break
+		}
+		pcb.Mutex.Unlock()
+	}
+
+	if pcbToSwap == nil {
+		slog.Debug("PMP: No hay nuevos procesos en SUSPEND_BLOCKED para solicitar swap.")
 		return
 	}
 
-	slog.Debug("PMP: Solicitando a Memoria mover proceso a SWAP.", "PID", pcb.PID)
-	req := struct {
-		PID uint `json:"pid"`
-	}{PID: pcb.PID}
-	body, _ := json.Marshal(req)
+	// Enviamos la solicitud de swap en una gorutina para no bloquear el PMP
+	go func(p *models.PCB) {
+		slog.Debug("PMP: Solicitando a Memoria mover proceso a SWAP.", "PID", p.PID)
+		req := struct {
+			PID uint `json:"pid"`
+		}{PID: p.PID}
+		body, _ := json.Marshal(req)
 
-	// Usando DoRequest
-	_, err = client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/swapOut", body)
+		_, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/swapOut", body)
 
-	if err != nil {
-		slog.Error("PMP: Error al solicitar SWAP OUT a Memoria.", "PID", pcb.PID, "error", err)
-		models.QueueSuspBlocked.Add(pcb)
-	} else {
-		slog.Debug("PMP: Memoria confirmó SWAP OUT. Notificando al PLP.", "PID", pcb.PID)
-		StartLongTermScheduler()
-	}
+		if err != nil {
+			slog.Error("PMP: Error al solicitar SWAP OUT a Memoria. Se reintentará.", "PID", p.PID, "error", err)
+			p.Mutex.Lock()
+			p.SwapRequested = false
+			p.Mutex.Unlock()
+		} else {
+			slog.Debug("PMP: Memoria confirmó SWAP OUT. El proceso espera en SUSP_BLOCKED.", "PID", p.PID)
+			StartLongTermScheduler()
+		}
+	}(pcbToSwap)
 }
 
 // --- Lógica de Desuspensión (SWAP-IN) ---
@@ -108,7 +127,6 @@ func requestSwapIn(pcb *models.PCB) {
 	}{PID: pcb.PID}
 	body, _ := json.Marshal(req)
 
-	// Usando DoRequest
 	_, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/swapIn", body)
 
 	if err != nil {
@@ -117,6 +135,11 @@ func requestSwapIn(pcb *models.PCB) {
 		StartLongTermScheduler()
 		return
 	}
+
+	// Reiniciamos el flag para que pueda volver a ser suspendido en el futuro.
+	pcb.Mutex.Lock()
+	pcb.SwapRequested = false
+	pcb.Mutex.Unlock()
 
 	slog.Info(fmt.Sprintf("## (%d) - Pasa de SUSPENDED_READY a READY", pcb.PID))
 	TransitionProcessState(pcb, models.EstadoReady)

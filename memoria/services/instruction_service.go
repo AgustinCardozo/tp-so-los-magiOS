@@ -79,23 +79,33 @@ func Read(pid uint, physicalAddress int, size int) ([]byte, error) {
 		return nil, ErrMemoryViolation
 	}
 
-	data := make([]byte, size)
-	copy(data, models.UserMemory[physicalAddress:physicalAddress+size])
-
-	// Actualizar métricas y bits de página fuera del lock de memoria si es posible
-	// para reducir la contención, pero aquí es más simple hacerlo dentro.
 	models.ProcessDataLock.Lock()
 	defer models.ProcessDataLock.Unlock()
 
-	if _, ok := models.ProcessTable[pid]; !ok {
+	process, ok := models.ProcessTable[pid]
+	if !ok {
 		return nil, ErrProcessNotFound
 	}
 
+	data := make([]byte, size)
+	copy(data, models.UserMemory[physicalAddress:physicalAddress+size])
+
 	pageSize := models.MemoryConfig.PageSize
-	startPage := physicalAddress / pageSize
-	endPage := (physicalAddress + size - 1) / pageSize
-	for page := startPage; page <= endPage; page++ {
-		UpdatePageBit(pid, page, "use")
+	startFrame := physicalAddress / pageSize
+	endFrame := (physicalAddress + size - 1) / pageSize
+
+	// CORRECCIÓN: Iteramos sobre los frames afectados para encontrar el nro de página lógico correspondiente a cada uno.
+	for frame := startFrame; frame <= endFrame; frame++ {
+		// Búsqueda DIRECTA en las páginas del proceso
+		for i, page := range process.Pages {
+			if page.Frame == frame {
+				// Acceso directo a la entrada de página - SIN métricas ni delays
+				if pageEntry := getPageEntryDirect(pid, i); pageEntry != nil {
+					UpdatePageBit(pageEntry, "use")
+				}
+				break // Encontrado, siguiente frame
+			}
+		}
 	}
 	IncrementMetric(pid, "reads")
 
@@ -110,35 +120,71 @@ func WriteToMemory(pid uint, physicalAddress int, data []byte) error {
 		return ErrMemoryViolation
 	}
 
-	copy(models.UserMemory[physicalAddress:physicalAddress+len(data)], data)
-
 	models.ProcessDataLock.Lock()
 	defer models.ProcessDataLock.Unlock()
 
-	if _, ok := models.ProcessTable[pid]; !ok {
+	process, ok := models.ProcessTable[pid]
+	if !ok {
 		return ErrProcessNotFound
 	}
 
+	copy(models.UserMemory[physicalAddress:physicalAddress+len(data)], data)
+
 	pageSize := models.MemoryConfig.PageSize
-	startPage := physicalAddress / pageSize
-	endPage := (physicalAddress + len(data) - 1) / pageSize
-	for page := startPage; page <= endPage; page++ {
-		UpdatePageBit(pid, page, "use")
-		UpdatePageBit(pid, page, "modified")
+	startFrame := physicalAddress / pageSize
+	endFrame := (physicalAddress + len(data) - 1) / pageSize
+
+	// CORRECCIÓN: Iteramos sobre los frames afectados para encontrar el nro de página lógico correspondiente a cada uno.
+	for frame := startFrame; frame <= endFrame; frame++ {
+		// Búsqueda DIRECTA en las páginas del proceso
+		for i, page := range process.Pages {
+			if page.Frame == frame {
+				// Acceso directo a la entrada de página - SIN métricas ni delays
+				if pageEntry := getPageEntryDirect(pid, i); pageEntry != nil {
+					UpdatePageBit(pageEntry, "use")
+					UpdatePageBit(pageEntry, "modified")
+				}
+				break // Encontrado, siguiente frame
+			}
+		}
 	}
 	IncrementMetric(pid, "writes")
 
 	return nil
 }
 
-// UpdatePageBit ahora recibe pageNumber directamente
-func UpdatePageBit(pid uint, pageNumber int, bit string) {
-	entry, err := FindPageEntry(pid, models.PageTables[pid], pageNumber)
-	if err != nil {
-		slog.Warn(fmt.Sprintf("No se pudo actualizar bit '%s' para PID %d, página %d: %v", bit, pid, pageNumber, err))
-		return
+func getPageEntryDirect(pid uint, pageNumber int) *models.PageEntry {
+	pageTableRoot, exists := models.PageTables[pid]
+	if !exists {
+		return nil
 	}
 
+	// Calcular índices pero navegar DIRECTAMENTE sin delays ni métricas
+	indices := getPageIndices(pageNumber, models.MemoryConfig.NumberOfLevels, models.MemoryConfig.EntriesPerPage)
+	currentLevel := pageTableRoot
+
+	// Navegación rápida SIN delays
+	for i, index := range indices {
+		nextLevel, exists := currentLevel.SubTables[index]
+		if !exists {
+			return nil
+		}
+
+		if i == len(indices)-1 {
+			if nextLevel.IsLeaf && nextLevel.Entry != nil && nextLevel.Entry.Presence {
+				return nextLevel.Entry
+			}
+			return nil
+		}
+
+		currentLevel = nextLevel
+	}
+
+	return nil
+}
+
+// UpdatePageBit ahora recibe el número de página lógico correcto.
+func UpdatePageBit(entry *models.PageEntry, bit string) {
 	switch bit {
 	case "presence_on":
 		entry.Presence = true
@@ -174,3 +220,20 @@ func IncrementMetric(pid uint, metric string) {
 		}
 	}
 }
+
+// **NUEVA FUNCIÓN AUXILIAR**
+// findPageNumberByFrame realiza la búsqueda inversa: dado un frame, encuentra a qué página lógica pertenece para un PID.
+// Esta función debe ser llamada dentro de un lock de ProcessDataLock.
+//func findPageNumberByFrame(pid uint, frameIndex int) (int, bool) {
+//	process, exists := models.ProcessTable[pid]
+//	if !exists {
+//		return -1, false
+//	}
+// Esta es una búsqueda lineal, pero dado el bajo número de páginas por proceso en las pruebas,
+// es suficientemente eficiente y mucho más simple que mantener un mapa inverso.
+//		if page.Frame == frameIndex {
+//			return i, true
+//		}
+//	}
+//	return -1, false
+//}
