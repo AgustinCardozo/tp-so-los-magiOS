@@ -43,6 +43,7 @@ func longTermScheduler() {
 			// vaciará la cola rápidamente.
 			FinishProcess()
 		}
+		models.FinalizationWg.Wait() // <-- Espera a que todas las goroutines de FinishProcess terminen
 
 		// 3. Comprobación de finalización: SOLO después de vaciar EXIT,
 		//    comprobamos si el trabajo ha terminado.

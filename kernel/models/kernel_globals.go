@@ -114,9 +114,10 @@ type ProcessRequest struct {
 	EstadoActual Estado `json:"estadoActual"`
 }
 
-var NotifyReady = make(chan int, 1)
+var NotifyReady = make(chan int, 50)
 var NotifyLongScheduler = make(chan int, 1)
 var NotifyMediumScheduler = make(chan int, 1)
 var Done = make(chan bool)
 var SchedulerMutex sync.Mutex
 var PlanningMutex sync.Mutex
+var FinalizationWg sync.WaitGroup

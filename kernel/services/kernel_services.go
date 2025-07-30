@@ -320,11 +320,14 @@ func UnblockSyscallBlocked(pid uint) (bool, bool, string) {
 func EndProcessByPID(pid uint, reason string) {
 	models.SchedulerMutex.Lock()
 	defer models.SchedulerMutex.Unlock()
+	EndProcessByPID_unsafe(pid, reason)
+}
+
+func EndProcessByPID_unsafe(pid uint, reason string) {
 	pcb, _, found := FindPCBInAnyQueue(pid)
 	if !found {
 		slog.Warn("Se intentó finalizar un proceso que ya no existe.", "pid", pid, "reason", reason)
 		return
 	}
-	// Llama a la función EndProcess existente que ya maneja la lógica correctamente.
 	EndProcess(pcb, reason)
 }

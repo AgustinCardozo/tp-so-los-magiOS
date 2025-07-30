@@ -18,18 +18,18 @@ import (
 // INICIA PLANIFICADOR DE CORTO PLAZO
 func StartShortTermScheduler() {
 	for {
-		// 1. Espera la señal de que hay algo en la cola de READY.
+		// 1. Espera FIABLEMENTE una señal (gracias a la Opción C)
 		<-models.NotifyReady
 
-		// 2. Intenta planificar TODOS los procesos que pueda.
-		//    El bucle se encarga de llenar las CPUs libres.
-		for {
-			// SelectToExecute ya usa SchedulerMutex internamente,
-			// por lo que es seguro llamarlo en un bucle.
-			// La función devuelve 'false' si no hay CPUs libres o no hay procesos en READY.
+		// 2. Procesa TODOS los procesos listos en una ráfaga (tu idea de la Opción A)
+		// Este bucle se asegura de que la cola Ready se drene por completo
+		// o hasta que no queden CPUs libres.
+		for models.QueueReady.Size() > 0 {
+			// SelectToExecute ya usa el mutex interno, así que es seguro.
+			// Devuelve 'false' si no hay CPUs libres.
 			ok := SelectToExecute()
 			if !ok {
-				break // Sale del bucle si no hay más nada que planificar.
+				break // No hay más CPUs, sal del bucle y espera una nueva señal.
 			}
 		}
 	}
@@ -326,8 +326,8 @@ func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 }
 
 func NotifyToReady() {
-	select {
-	case models.NotifyReady <- 1:
-	default:
-	}
+	//select {
+	models.NotifyReady <- 1
+	//default:
+	//}
 }

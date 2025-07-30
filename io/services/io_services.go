@@ -65,27 +65,26 @@ func Sleep(pid uint, suspensionTime int) {
 	notifyKernel(pid, "Fin de IO", models.IoConfig)
 }
 
-func NotifyDisconnection() {
-	// Creamos la solicitud como antes
-	const InvalidPid uint = 10000000
-	var request = models.DeviceResponse{Pid: InvalidPid, Reason: "KILL", Port: models.IoConfig.PortIo, Name: models.IoName, Ip: models.IoConfig.IpIo}
+func NotifyDisconnection() error {
+    const InvalidPid uint = 10000000
+    var request = models.DeviceResponse{Pid: InvalidPid, Reason: "KILL", Port: models.IoConfig.PortIo, Name: models.IoName, Ip: models.IoConfig.IpIo}
 
-	body, err := json.Marshal(request)
-	if err != nil {
-		slog.Error("No se pudo crear el cuerpo de la notificación de desconexión", "error", err)
-		return
-	}
+    body, err := json.Marshal(request)
+    if err != nil {
+        slog.Error("No se pudo crear el cuerpo de la notificación de desconexión", "error", err)
+        return err
+    }
 
-	slog.Warn("INTENTANDO NOTIFICAR DESCONEXIÓN AL KERNEL (de forma asíncrona)...")
+    slog.Warn("Notificando desconexión al Kernel de forma SINCRONA...")
 
-	// Lanzamos la llamada de red en una goroutine para NO bloquear la salida.
-	// Esto es un "disparar y olvidar".
-	go func() {
-		_, err := client.DoRequest(models.IoConfig.PortKernel, models.IoConfig.IpKernel, "POST", "kernel/dispositivo-finalizado", body)
-		if err != nil {
-			slog.Error("La notificación de desconexión al Kernel falló", "error", err)
-		} else {
-			slog.Info("Notificación de desconexión enviada exitosamente al Kernel.")
-		}
-	}()
+    // Llamada de red directa y bloqueante.
+    resp, err := client.DoRequest(models.IoConfig.PortKernel, models.IoConfig.IpKernel, "POST", "kernel/dispositivo-finalizado", body)
+    if err != nil {
+        slog.Error("La notificación de desconexión al Kernel falló", "error", err)
+        return err
+    }
+
+    defer resp.Body.Close()
+    slog.Info("Notificación de desconexión enviada y confirmada por el Kernel.")
+    return nil
 }

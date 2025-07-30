@@ -134,58 +134,72 @@ func FinishDeviceHandler() func(http.ResponseWriter, *http.Request) {
 	return func(writer http.ResponseWriter, request *http.Request) {
 		var req ioModel.DeviceResponse
 		if err := json.NewDecoder(request.Body).Decode(&req); err != nil {
+			slog.Error("Error decodificando el cuerpo en FinishDeviceHandler", "error", err)
 			http.Error(writer, "Request inválida", http.StatusBadRequest)
 			return
 		}
 
-		// Solo actuamos si es una señal de desconexión "KILL"
+		slog.Debug("Recibida notificación de dispositivo", "name", req.Name, "port", req.Port, "reason", req.Reason)
+
 		if req.Reason != "KILL" {
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
 
-		slog.Warn("Señal de desconexión recibida del dispositivo.", "device_name", req.Name, "port", req.Port)
+		slog.Warn("Señal de desconexión 'KILL' recibida. Respondiendo OK y procesando en segundo plano...", "device_name", req.Name, "port", req.Port)
 
-		// --- INICIO DE LA SECCIÓN CRÍTICA ---
-		// Tomamos el lock para modificar el estado del sistema de forma segura.
-		models.SchedulerMutex.Lock()
-
-		// Toda la lógica de limpieza de procesos y listas va aquí DENTRO del lock.
-		device, _, found := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-			return d.Port == req.Port
-		})
-
-		if found && !device.IsFree {
-			services.EndProcessByPID(device.PID, fmt.Sprintf("Dispositivo %s desconectado durante uso", device.Name))
-		}
-
-		models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
-			return d.Port == req.Port
-		})
-
-		_, _, remainingInstanceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-			return d.Name == req.Name
-		})
-
-		if !remainingInstanceFound {
-			slog.Warn("Era la última instancia del dispositivo. Finalizando todos los procesos huérfanos...", "device_name", req.Name)
-			waitingPids, pidsFound := helpers.GetPidsForDevice(req.Name)
-			if pidsFound {
-				for _, pid := range waitingPids {
-					services.EndProcessByPID(uint(pid), fmt.Sprintf("Dispositivo %s ya no existe en el sistema", req.Name))
-				}
-				helpers.RemoveDeviceFromWaiting(req.Name)
-			}
-		}
-
-		services.StartLongTermScheduler()
-
-		// ¡CLAVE! Liberamos el lock ANTES de la operación de red.
-		models.SchedulerMutex.Unlock()
-		// --- FIN DE LA SECCIÓN CRÍTICA ---
-
-		// Ahora, con el sistema ya desbloqueado, respondemos.
-		// Si esta operación se bloquea, no importa, el kernel sigue funcionando.
+		// 1. Responde INMEDIATAMENTE al módulo de I/O para liberarlo.
 		writer.WriteHeader(http.StatusOK)
+
+		// 2. Lanza TODA la lógica de limpieza en una nueva goroutine.
+		go func() {
+			models.SchedulerMutex.Lock()
+			defer models.SchedulerMutex.Unlock()
+
+			device, _, found := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+				return d.Port == req.Port
+			})
+
+			if found && !device.IsFree {
+				slog.Warn("El dispositivo estaba en uso. Finalizando proceso.", "pid", device.PID)
+				services.EndProcessByPID_unsafe(device.PID, fmt.Sprintf("Dispositivo %s desconectado durante uso", device.Name))
+			}
+
+			models.ConnectedDeviceList.RemoveWhere(func(d ioModel.Device) bool {
+				return d.Port == req.Port
+			})
+
+			_, _, remainingInstanceFound := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+				return d.Name == req.Name
+			})
+
+			if !remainingInstanceFound {
+				slog.Warn("Era la última instancia del dispositivo. Finalizando todos los procesos huérfanos...", "device_name", req.Name)
+
+				// 1. Finalizar procesos en la lista de espera.
+				if waitingPids, pidsFound := helpers.GetPidsForDevice(req.Name); pidsFound {
+					for _, pid := range waitingPids {
+						services.EndProcessByPID_unsafe(uint(pid), fmt.Sprintf("Dispositivo %s ya no existe en el sistema", req.Name))
+					}
+					helpers.RemoveDeviceFromWaiting(req.Name)
+				}
+
+				// 2. (ESTA ES LA PARTE NUEVA Y CRUCIAL)
+				// Finalizar procesos que quedaron "en curso" en la cola BLOCKED.
+				processesToKill := models.QueueBlocked.FindAll(func(pcb *models.PCB) bool {
+					// Verifica que el proceso esté bloqueado por una syscall de IO y que el nombre del dispositivo coincida.
+					return len(pcb.LastSyscallParams) > 0 && pcb.LastSyscallParams[0] == req.Name
+				})
+
+				if processesToKill.Size() > 0 {
+					slog.Warn("Encontrados procesos huérfanos en BLOCKED. Finalizando...", "count", processesToKill.Size())
+					processesToKill.ForEach(func(pcb *models.PCB) {
+						services.EndProcessByPID_unsafe(pcb.PID, fmt.Sprintf("Dispositivo %s desconectado mientras el proceso estaba bloqueado", req.Name))
+					})
+				}
+			}
+
+			services.StartLongTermScheduler()
+		}()
 	}
 }

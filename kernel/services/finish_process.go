@@ -17,7 +17,9 @@ func FinishProcess() {
 		slog.Error(fmt.Sprintf("Error al sacar pcb de QueueExit, ya que está vacía: %v", err))
 		return
 	}
+	models.FinalizationWg.Add(1)
 	go func(p *models.PCB) {
+		defer models.FinalizationWg.Done()
 		slog.Debug("Iniciando finalización del proceso", "PID", p.PID)
 		//Conectarse con memoria y enviar PCB
 		bodyRequest, err := json.Marshal(p.PID)

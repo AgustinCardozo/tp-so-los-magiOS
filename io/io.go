@@ -79,12 +79,14 @@ func main() {
 	signal.Notify(models.Shutdown, syscall.SIGINT, syscall.SIGTERM)
 
 	go func() {
-		defer wg.Done() // Cuando esta goroutine termine, avisará al WaitGroup.
+		defer wg.Done()
 		sig := <-models.Shutdown
-		slog.Debug("Señal recibida, cerrando módulo IO", "signal", sig)
+		slog.Debug("Señal recibida, iniciando cierre de módulo IO...", "signal", sig)
 
-		// Notifica al Kernel que se cierra este módulo
-		services.NotifyDisconnection()
+		// Llama a la nueva función bloqueante
+		if err := services.NotifyDisconnection(); err != nil {
+			slog.Error("El proceso de notificación de cierre falló.", "error", err)
+		}
 	}()
 	wg.Wait()
 	slog.Info("Módulo IO cerrado correctamente.")
