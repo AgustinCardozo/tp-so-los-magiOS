@@ -73,6 +73,8 @@ func DecodeAndExecute(pid uint, instruction string, cpuConfig *models.Config, is
 		syscallRequest.Pid = pid
 		syscallRequest.Type = instructionType
 		syscallRequest.Values = parts[1:]
+		Cache.RemoveProcessFromCache(pid)
+		RemoveTLBEntriesByPID(pid)
 		*isBlocked = true
 		*isSyscall = true
 		increase_PC()
@@ -80,7 +82,8 @@ func DecodeAndExecute(pid uint, instruction string, cpuConfig *models.Config, is
 	case "EXIT":
 		slog.Info(fmt.Sprintf("## PID: %d - Ejecutando: %s", pid, instruction))
 		*isFinished = true
-
+		Cache.RemoveProcessFromCache(pid)
+		RemoveTLBEntriesByPID(pid)
 	default:
 		slog.Error(fmt.Sprintf("Instrucción desconocida: %s", instructionType))
 		increase_PC()
