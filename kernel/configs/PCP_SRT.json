@@ -6,7 +6,7 @@
     "scheduler_algorithm": "SRT",
     "new_algorithm": "FIFO",
     "alpha": 1,
-    "initial_estimate": 10000,
+    "initial_estimate": 1000,
     "suspension_time": 120000,
-    "log_level": "DEBUG"
+    "log_level": "INFO"
 }

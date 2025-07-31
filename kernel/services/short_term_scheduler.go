@@ -58,24 +58,24 @@ func SelectToExecute() bool {
 		return false
 	}
 
-	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
-		allReadyProcesses := models.QueueReady.GetAll()
-		if len(allReadyProcesses) > 0 {
-			sort.Slice(allReadyProcesses, func(i, j int) bool {
-				if allReadyProcesses[i].RafagaEstimada == allReadyProcesses[j].RafagaEstimada {
-					return allReadyProcesses[i].PID < allReadyProcesses[j].PID
-				}
-				return allReadyProcesses[i].RafagaEstimada < allReadyProcesses[j].RafagaEstimada
-			})
-			models.QueueReady.SetAll(allReadyProcesses)
-			pids := make([]string, len(allReadyProcesses))
-			for i, p := range allReadyProcesses {
-				pids[i] = fmt.Sprintf("PID:%d RafagaEstimada:%f", p.PID, p.RafagaEstimada)
-			}
-			//Debug
-			slog.Info("Cola READY reordenada antes de selección", "procesos", strings.Join(pids, ", "))
-		}
-	}
+	// if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
+	// 	allReadyProcesses := models.QueueReady.GetAll()
+	// 	if len(allReadyProcesses) > 0 {
+	// 		sort.Slice(allReadyProcesses, func(i, j int) bool {
+	// 			if allReadyProcesses[i].RafagaEstimada == allReadyProcesses[j].RafagaEstimada {
+	// 				return allReadyProcesses[i].PID < allReadyProcesses[j].PID
+	// 			}
+	// 			return allReadyProcesses[i].RafagaEstimada < allReadyProcesses[j].RafagaEstimada
+	// 		})
+	// 		models.QueueReady.SetAll(allReadyProcesses)
+	// 		pids := make([]string, len(allReadyProcesses))
+	// 		for i, p := range allReadyProcesses {
+	// 			pids[i] = fmt.Sprintf("PID:%d RafagaEstimada:%f", p.PID, p.RafagaEstimada)
+	// 		}
+	// 		//Debug
+	// 		slog.Info("Cola READY reordenada antes de selección", "procesos", strings.Join(pids, ", "))
+	// 	}
+	// }
 
 	// Buscamos una CPU libre.
 	cpu, cpuIsFree := models.ConnectedCpuMap.GetFirstFree()
@@ -92,6 +92,7 @@ func SelectToExecute() bool {
 		// Movemos el proceso de READY a EXEC.
 		models.QueueReady.Remove(0)
 		TransitionState(pcb, models.EstadoExecuting)
+		pcb.ExecutionStartTime = time.Now()
 		models.QueueExec.Add(pcb)
 
 		CPUID := assignProcessToCPU(pcb, cpu)
@@ -113,7 +114,9 @@ func SelectToExecute() bool {
 
 		processToInterrupt := GetPCBConMayorRafagaRestante()
 		if processToInterrupt != nil {
-			rafagaRestante := processToInterrupt.RafagaEstimada - processToInterrupt.RafagaReal
+			// Calcula el tiempo que el proceso ya ha ejecutado en esta ráfaga
+			tiempoEjecutado := float32(time.Since(processToInterrupt.ExecutionStartTime).Milliseconds())
+			rafagaRestante := processToInterrupt.RafagaEstimada - tiempoEjecutado
 
 			if procesoMasCortoEnReady.RafagaEstimada < rafagaRestante {
 				cpuAInterrumpir := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
@@ -135,6 +138,7 @@ func SelectToExecute() bool {
 	// --- ACCIÓN FUERA DEL LOCK ---
 	// Si se decidió interrumpir, hacemos la llamada de red ahora.
 	if interrupt {
+		slog.Info(fmt.Sprintf("## (%d) - Desalojado por algoritmo SJF/SRT", pidToInterrupt))
 		slog.Warn("SRT: DECISIÓN: ¡Interrumpir!", "proceso_a_desalojar", pidToInterrupt)
 		SendInterruption(pidToInterrupt, cpuPort, cpuIp)
 	}
@@ -174,22 +178,22 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		slog.Info("SJF Estimate updated", "PID", pcb.PID, "OldEst", estimacionAnterior, "RealBurst", pcb.RafagaReal, "NewEst", pcb.RafagaEstimada)
 	}
 
-	if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
-		allReadyProcesses := models.QueueReady.GetAll()
-		sort.Slice(allReadyProcesses, func(i, j int) bool {
-			if allReadyProcesses[i].RafagaEstimada == allReadyProcesses[j].RafagaEstimada {
-				return allReadyProcesses[i].PID < allReadyProcesses[j].PID
-			}
-			return allReadyProcesses[i].RafagaEstimada < allReadyProcesses[j].RafagaEstimada
-		})
-		models.QueueReady.SetAll(allReadyProcesses)
-		pids := make([]string, len(allReadyProcesses))
-		for i, p := range allReadyProcesses {
-			pids[i] = fmt.Sprintf("PID:%d RafagaEstimada:%f", p.PID, p.RafagaEstimada)
-		}
-		//DEBUG
-		slog.Info("Cola READY reordenada después de ejecución", "procesos", strings.Join(pids, ", "))
-	}
+	// if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
+	// 	allReadyProcesses := models.QueueReady.GetAll()
+	// 	sort.Slice(allReadyProcesses, func(i, j int) bool {
+	// 		if allReadyProcesses[i].RafagaEstimada == allReadyProcesses[j].RafagaEstimada {
+	// 			return allReadyProcesses[i].PID < allReadyProcesses[j].PID
+	// 		}
+	// 		return allReadyProcesses[i].RafagaEstimada < allReadyProcesses[j].RafagaEstimada
+	// 	})
+	// 	models.QueueReady.SetAll(allReadyProcesses)
+	// 	pids := make([]string, len(allReadyProcesses))
+	// 	for i, p := range allReadyProcesses {
+	// 		pids[i] = fmt.Sprintf("PID:%d RafagaEstimada:%f", p.PID, p.RafagaEstimada)
+	// 	}
+	// 	//DEBUG
+	// 	slog.Info("Cola READY reordenada después de ejecución", "procesos", strings.Join(pids, ", "))
+	// }
 
 	switch result.StatusCodePCB {
 	case models.NeedReplan, models.NeedInterrupt:

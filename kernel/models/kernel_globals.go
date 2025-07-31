@@ -66,6 +66,7 @@ type PCB struct {
 	Size              int      // Tamaño del proceso en memoria
 	RafagaEstimada    float32  // Estimación de la próxima rafaga
 	LastSyscallParams []string // Para guardar los parámetros de la última syscall (ej: ["DISCO", "3000"])
+	ExecutionStartTime time.Time
 }
 
 type MemoryRequest struct {

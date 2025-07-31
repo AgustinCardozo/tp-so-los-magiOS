@@ -78,15 +78,18 @@ func getEntryKey(pid uint, pageNumber int) struct {
 // Get intenta obtener una página de la caché.
 // Retorna el contenido de la página y true si es un caché hit.
 func (cache *PageCache) Get(pid uint, page int) ([]byte, bool) {
-	time.Sleep(time.Duration(models.CpuConfig.CacheDelay) * time.Millisecond)
-
+	// Se mueve el lock al inicio para proteger toda la operación.
 	cache.Mutex.Lock()
 	defer cache.Mutex.Unlock()
 
+	// Primero se verifica si la caché está habilitada.
 	if !IsEnabled() {
 		slog.Debug("La cache se encuentra deshabilitada. Operación ignorada.")
 		return nil, false
 	}
+
+	// El retardo se aplica AHORA, solo si la caché está en uso.
+	time.Sleep(time.Duration(models.CpuConfig.CacheDelay) * time.Millisecond)
 
 	key := getEntryKey(pid, page)
 	index, found := cache.PageMap[key]
@@ -105,15 +108,18 @@ func (cache *PageCache) Get(pid uint, page int) ([]byte, bool) {
 
 // Put añade una página a la caché o actualiza una existente.
 func (cache *PageCache) Put(pid uint, pageNumber int, frameAsignado int, content []byte) {
-	time.Sleep(time.Duration(models.CpuConfig.CacheDelay) * time.Millisecond)
-
+	// Se mueve el lock al inicio.
 	cache.Mutex.Lock()
 	defer cache.Mutex.Unlock()
 
+	// Primero se verifica si la caché está habilitada.
 	if !IsEnabled() {
 		slog.Debug("La cache se encuentra deshabilitada. Operación ignorada.")
 		return
 	}
+
+	// El retardo se aplica AHORA, solo si la caché está en uso.
+	time.Sleep(time.Duration(models.CpuConfig.CacheDelay) * time.Millisecond)
 
 	key := getEntryKey(pid, pageNumber)
 
@@ -128,8 +134,6 @@ func (cache *PageCache) Put(pid uint, pageNumber int, frameAsignado int, content
 
 	//Si no hay espacio, se debe aplicar el algoritmo de sustitución
 	if len(cache.Entries) >= cache.MaxEntries {
-		// --- CORRECCIÓN CLAVE ---
-		// Se pasa el frameAsignado a la función de reemplazo.
 		cache.replaceVictim(pid, pageNumber, frameAsignado, content)
 		return
 	}

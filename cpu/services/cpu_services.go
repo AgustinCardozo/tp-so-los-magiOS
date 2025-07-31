@@ -11,7 +11,6 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/cpu/models"
 	kernelModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
@@ -436,7 +435,7 @@ func DecodeAndExecute(pid uint, instructions string, cpuConfig *models.Config, i
 	default:
 		slog.Error(fmt.Sprintf("Unknown instruction type %s", value[0]))
 	}
-	time.Sleep(time.Duration(cpuConfig.CacheDelay) * time.Millisecond)
+	//	time.Sleep(time.Duration(cpuConfig.CacheDelay) * time.Millisecond)
 
 	//if value[0] != "GOTO" {
 	//	models.CpuRegisters.PC++
