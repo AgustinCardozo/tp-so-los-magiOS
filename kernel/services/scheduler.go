@@ -22,45 +22,66 @@ func StartScheduler() {
 }
 
 func StartLongTermScheduler() {
-	select {
-	case models.NotifyLongScheduler <- 1:
-	default:
-	}
+
+	models.NotifyLongScheduler <- 1
+
 }
 
 // Planificador de largo plazo
 func longTermScheduler() {
 	for {
+		slog.Debug("LTS: --- Esperando notificación ---")
 		// 1. Espera una señal para empezar a trabajar.
 		<-models.NotifyLongScheduler
+		slog.Debug("LTS: Notificación recibida. Revisando cola EXIT.")
 		slog.Debug("Planificador de Largo Plazo reactivado.")
 
 		// 2. Bucle de trabajo: sigue activo mientras haya procesos en EXIT.
-		// Esto es crucial para procesar todas las finalizaciones en cascada.
 		for models.QueueExit.Size() > 0 {
-			// Saca y procesa un proceso de la cola EXIT.
-			// La llamada a FinishProcess es asíncrona, por lo que este bucle
-			// vaciará la cola rápidamente.
+			slog.Debug("LTS: Proceso encontrado en EXIT. Llamando a FinishProcess.")
 			FinishProcess()
 		}
-		models.FinalizationWg.Wait() // <-- Espera a que todas las goroutines de FinishProcess terminen
+		slog.Debug("LTS: Cola EXIT vacía. Esperando en FinalizationWg...")
+		models.FinalizationWg.Wait()
+		slog.Debug("LTS: FinalizationWg liberado. Verificando si todas las colas están vacías.")
 
-		// 3. Comprobación de finalización: SOLO después de vaciar EXIT,
-		//    comprobamos si el trabajo ha terminado.
+		// Log del estado de todas las colas justo antes de la decisión final
+		slog.Debug("LTS: Estado actual de las colas",
+			"New", models.QueueNew.Size(),
+			"Ready", models.QueueReady.Size(),
+			"Exec", models.QueueExec.Size(),
+			"Blocked", models.QueueBlocked.Size(),
+			"SuspReady", models.QueueSuspReady.Size(),
+			"SuspBlocked", models.QueueSuspBlocked.Size(),
+			"Exit", models.QueueExit.Size(),
+		)
+
+		// 3. Comprobación de finalización
 		if areAllQueuesEmpty() {
 			slog.Info("Todas las colas de procesos están vacías. Finalizando ejecución del Kernel.")
-			models.Done <- true // Envía la señal para terminar el programa.
-			return              // Termina la goroutine del planificador.
+			close(models.StopScheduler) // Avisa a los otros para que se detengan
+			models.Done <- true
+			return
 		}
-
-		// 4. Si no hemos terminado, intentamos admitir nuevos procesos
-		//    (esta lógica se mantiene como la tenías).
+		slog.Debug("LTS: Aún hay procesos activos. Volviendo a planificar.")
+		// Prioridad 1: Procesos que vuelven de suspensión.
 		if models.QueueSuspReady.Size() > 0 {
 			NotifyToMediumScheduler()
-			continue // Vuelve al inicio para esperar la próxima señal
 		}
 
-		if models.QueueNew.Size() > 0 {
+		// Prioridad 2: Procesos que necesitan ser suspendidos.
+		if models.QueueSuspBlocked.Size() > 0 {
+			NotifyToMediumScheduler()
+		}
+
+		// Prioridad 3: Procesos en READY que necesitan una CPU.
+		if models.QueueReady.Size() > 0 {
+			NotifyToReady()
+		}
+
+		// Prioridad 4: Solo si NO hay procesos esperando para volver de suspensión,
+		// se admiten procesos desde NEW.
+		if models.QueueSuspReady.Size() == 0 && models.QueueNew.Size() > 0 {
 			runScheduler()
 		}
 	}

@@ -121,4 +121,5 @@ var NotifyMediumScheduler = make(chan int, 1)
 var Done = make(chan bool)
 var SchedulerMutex sync.Mutex
 var PlanningMutex sync.Mutex
-var FinalizationWg sync.WaitGroup
+var FinalizationWg sync.WaitGroup //se usa para que el longTermScheduler espere a que las goroutines de FinishProcess finalicen su comunicación con Memoria
+var StopScheduler = make(chan bool)

@@ -25,6 +25,7 @@ func ConnectIoHandler() func(http.ResponseWriter, *http.Request) {
 		}
 
 		models.SchedulerMutex.Lock()
+		defer models.SchedulerMutex.Unlock()
 
 		device.IsFree = true
 		slog.Info(fmt.Sprintf("Dispositivo conectado: %v", device))
@@ -32,55 +33,46 @@ func ConnectIoHandler() func(http.ResponseWriter, *http.Request) {
 
 		nextPid, found := helpers.GetAndRemoveOnePidForDevice(device.Name)
 		if !found {
-			// No hay procesos esperando, simplemente terminamos.
-			models.SchedulerMutex.Unlock()
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
 
-		// --- SECCIÓN CRÍTICA DE CORRECCIÓN ---
-		slog.Info("Nuevo dispositivo conectado y se encontró un proceso en espera. Iniciando E/S.", "pid", nextPid, "device", device.Name)
 		pcb, _, pcbFound := services.FindPCBInAnyQueue(uint(nextPid))
-
 		if !pcbFound {
 			slog.Error("No se pudo encontrar el PCB del proceso en espera", "pid", nextPid)
-			models.SchedulerMutex.Unlock()
 			writer.WriteHeader(http.StatusOK)
 			return
 		}
 
-		// AGREGADO: Se asegura que el proceso esté en BLOCKED antes de usar la IO.
-		if pcb.EstadoActual != models.EstadoBlocked {
-			slog.Warn("Proceso en espera de IO no estaba en BLOCKED. Corrigiendo estado.", "pid", pcb.PID, "estado_actual", pcb.EstadoActual)
-			services.MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
+		// Lógica refactorizada con switch
+		switch pcb.EstadoActual {
+		case models.EstadoBlocked:
+			slog.Info("Nuevo dispositivo conectado. Iniciando E/S para proceso en espera.", "pid", nextPid, "device", device.Name)
+			deviceToUse, deviceIndex, _ := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
+				return d.Port == device.Port
+			})
+
+			deviceToUse.IsFree = false
+			deviceToUse.PID = uint(nextPid)
+			models.ConnectedDeviceList.Set(deviceIndex, deviceToUse)
+
+			sleepTime, err := strconv.Atoi(pcb.LastSyscallParams[1])
+			if err != nil {
+				slog.Error("Error en parámetros de IO al conectar nuevo dispositivo", "pid", pcb.PID, "error", err)
+				services.EndProcess(pcb, "Error en parámetros de IO")
+			} else {
+				go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
+			}
+
+		case models.EstadoSuspendidoBlocked:
+			slog.Info("Nuevo dispositivo conectado. Proceso en espera estaba suspendido. Moviendo a SUSPEND_READY.", "pid", pcb.PID)
+			services.MoveProcessToState(pcb.PID, models.EstadoSuspendidoReady, false)
+			services.NotifyToMediumScheduler()
+
+		default:
+			slog.Error("Proceso en espera de IO en estado inesperado. Finalizando.", "pid", pcb.PID, "estado", pcb.EstadoActual)
+			services.EndProcess(pcb, "Estado inesperado en cola de espera de IO")
 		}
-		// --- FIN DE SECCIÓN CRÍTICA DE CORRECCIÓN ---
-
-		// Re-buscamos el dispositivo recién agregado para asignarle el PID
-		deviceToUse, deviceIndex, _ := models.ConnectedDeviceList.Find(func(d ioModel.Device) bool {
-			return d.Port == device.Port
-		})
-
-		deviceToUse.IsFree = false
-		deviceToUse.PID = uint(nextPid)
-		if err := models.ConnectedDeviceList.Set(deviceIndex, deviceToUse); err != nil {
-			slog.Error("Error al actualizar el estado del dispositivo", "error", err)
-			models.SchedulerMutex.Unlock()
-			writer.WriteHeader(http.StatusOK)
-			return
-		}
-
-		sleepTime, err := strconv.Atoi(pcb.LastSyscallParams[1])
-		if err != nil {
-			services.EndProcess(pcb, "Error en parámetros de IO")
-			models.SchedulerMutex.Unlock()
-			writer.WriteHeader(http.StatusOK)
-			return
-		}
-
-		models.SchedulerMutex.Unlock()
-
-		go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
 
 		writer.WriteHeader(http.StatusOK)
 	}

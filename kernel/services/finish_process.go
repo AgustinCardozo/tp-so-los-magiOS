@@ -63,8 +63,4 @@ func FinishProcess() {
 		slog.Debug(fmt.Sprintf("NEW: %d, READY: %d, BLOCKED: %d, EXEC: %d, EXIT: %d, SUSPBLOCKED: %d, SUSPREADY: %d", models.QueueNew.Size(), models.QueueReady.Size(), models.QueueBlocked.Size(), models.QueueExec.Size(), models.QueueExit.Size(), models.QueueSuspBlocked.Size(), models.QueueSuspReady.Size()))
 	}(pcb)
 
-	//Intentar inicializar un proceso de SUSP READY sino los de NEW
-	//Ya lo hace el plani de mediano plazo
-	StartLongTermScheduler()
-
 }

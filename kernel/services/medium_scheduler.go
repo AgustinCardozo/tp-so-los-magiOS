@@ -26,15 +26,6 @@ func MediumTermScheduler() {
 		<-models.NotifyMediumScheduler
 		slog.Debug("Planificador de mediano plazo iniciado.")
 
-		if models.QueueSuspReady.Size() == 0 && models.QueueSuspBlocked.Size() == 0 {
-			continue
-		}
-
-		//Maneja el swapeo de procesos en la cola SuspBlocked
-		if models.QueueSuspBlocked.Size() != 0 {
-			movePrincipalMemoryToSwap()
-		}
-
 		if models.QueueSuspReady.Size() != 0 {
 			switch models.KernelConfig.NewAlgorithm {
 			case "FIFO":
@@ -57,8 +48,11 @@ func MediumTermScheduler() {
 // más nuevos procesos pueden entrar (tanto de la cola NEW como de SUSP. READY).
 func movePrincipalMemoryToSwap() {
 	//Armar estructura a enviar
-	var pcb, _ = models.QueueSuspBlocked.Get(0)
-
+	pcb, err := models.QueueSuspBlocked.Dequeue()
+	if err != nil {
+		slog.Warn("Intento de swap en cola SuspBlocked vacía", "error", err)
+		return
+	}
 	slog.Debug("Iniciando solicitud para mover el proceso de memoria principal a Disco", "PID", pcb.PID)
 
 	//Conectarse con memoria y enviar PCB
@@ -102,7 +96,6 @@ func mediumScheduleFIFO() {
 	process, _ := models.QueueSuspReady.Get(0)
 
 	moveSwapToPrincipalMemory(process)
-	StartLongTermScheduler()
 }
 
 func mediumScheduleShortestFirst() {
@@ -125,7 +118,6 @@ func mediumScheduleShortestFirst() {
 	process := slice[0]
 
 	moveSwapToPrincipalMemory(process)
-	StartLongTermScheduler()
 }
 
 func moveSwapToPrincipalMemory(pcb *models.PCB) {
@@ -173,3 +165,4 @@ func moveSwapToPrincipalMemory(pcb *models.PCB) {
 		slog.Error(fmt.Sprintf("## PID: %d - No encontrado en swap, se manda a finalizar.", pcb.PID))
 	}
 }
+

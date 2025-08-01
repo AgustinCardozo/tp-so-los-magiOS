@@ -15,24 +15,29 @@ import (
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/helpers"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
+	memoriaModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/memoria/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
 )
 
 // INICIA PLANIFICADOR DE CORTO PLAZO
 func StartShortTermScheduler() {
 	for {
-		// 1. Espera FIABLEMENTE una señal (gracias a la Opción C)
-		<-models.NotifyReady
-
-		// 2. Procesa TODOS los procesos listos en una ráfaga (tu idea de la Opción A)
-		// Este bucle se asegura de que la cola Ready se drene por completo
-		// o hasta que no queden CPUs libres.
-		for models.QueueReady.Size() > 0 {
-			// SelectToExecute ya usa el mutex interno, así que es seguro.
-			// Devuelve 'false' si no hay CPUs libres.
-			ok := SelectToExecute()
-			if !ok {
-				break // No hay más CPUs, sal del bucle y espera una nueva señal.
+		// select permite a la goroutine esperar en múltiples canales a la vez.
+		select {
+		case <-models.NotifyReady:
+			// Si llega una notificación, procesa la cola READY.
+			// (Aquí va tu lógica original para llamar a SelectToExecute, etc.)
+			for models.QueueReady.Size() > 0 {
+				ok := SelectToExecute()
+				if !ok {
+					break
+				}
 			}
+
+		case <-models.StopScheduler:
+			// Si llega la señal de detención, la goroutine termina.
+			slog.Debug("Planificador de corto plazo detenido.")
+			return
 		}
 	}
 }
@@ -171,14 +176,20 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
 
 		if result.SyscallRequest.Type == "IO" {
-			// 1. Usamos la función centralizada para mover el proceso a BLOCKED
+			// 1. Mueve el proceso al estado BLOCKED.
 			movedPCB, success, err := MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
 			if !success || err != nil {
 				slog.Error("Error al mover proceso a BLOCKED por IO, finalizando...", "pid", pcb.PID, "error", err)
 				EndProcess(pcb, "Error de estado interno")
 			} else {
-				// 2. Ahora llamamos a la lógica que despacha la IO (sin cambiar estado)
-				HandleIODispatch(movedPCB, result.SyscallRequest)
+				// 2. Loguea el motivo de bloqueo (Log obligatorio). [cite: 66]
+				slog.Info(fmt.Sprintf("## (%d) - Bloqueado por IO: %s", movedPCB.PID, result.SyscallRequest.Values[0]))
+
+				// 3. Inicia el temporizador que eventualmente suspenderá el proceso.
+				StartSuspensionTimer(movedPCB)
+
+				// 4. Despacha la operación de I/O al dispositivo.
+				HandleIO(movedPCB, result.SyscallRequest)
 			}
 		}
 		if result.SyscallRequest.Type == "DUMP_MEMORY" {
@@ -235,31 +246,48 @@ func StartSuspensionTimer(pcb *models.PCB) {
 
 	// Se lanza el temporizador en una nueva goroutine para no bloquear al planificador.
 	go func() {
-		// 1. La goroutine espera en segundo plano.
 		time.Sleep(time.Duration(models.KernelConfig.SuspensionTime) * time.Millisecond)
 
-		// 2. Cuando despierta, TOMA EL LOCK para trabajar de forma segura.
 		models.SchedulerMutex.Lock()
-		defer models.SchedulerMutex.Unlock() // Asegura que el lock se libere al salir.
+		defer models.SchedulerMutex.Unlock()
 
-		// 3. Verifica si el proceso AÚN está en BLOCKED.
-		//    (Pudo haber sido desbloqueado mientras el timer corría).
 		if pcb.EstadoActual == models.EstadoBlocked {
-
-			// 4. Si sigue bloqueado, se realiza la transición a SUSPENDED_BLOCKED.
-			TransitionState(pcb, models.EstadoSuspendidoBlocked)
-
-			// 5. Se mueve de la cola de BLOCKED a SUSP_BLOCKED.
 			index := findProcessIndexByPID(models.QueueBlocked, pcb.PID)
 			if index != -1 {
 				models.QueueBlocked.Remove(index)
 			}
 			models.QueueSuspBlocked.Add(pcb)
+			TransitionState(pcb, models.EstadoSuspendidoBlocked)
 
-			// 6. Se notifica al planificador de mediano plazo que tiene trabajo que hacer.
-			NotifyToMediumScheduler()
+			// --- INICIO DE LA CORRECCIÓN ---
+			// Notificamos a Memoria que debe mover este proceso a SWAP.
+			// El proceso PERMANECE en la cola SuspBlocked.
+			triggerSwapOut(pcb)
+			// --- FIN DE LA CORRECCIÓN ---
 		}
-	}() // Se ejecuta la función anónima.
+	}()
+}
+
+func triggerSwapOut(pcb *models.PCB) {
+	slog.Debug("Iniciando solicitud de SWAP OUT para proceso", "PID", pcb.PID)
+
+	var request = memoriaModel.PIDRequest{PID: pcb.PID}
+	bodyRequest, err := json.Marshal(request)
+	if err != nil {
+		slog.Error("Error al serializar PIDRequest para swap out", "PID", pcb.PID, "error", err)
+		return
+	}
+
+	// Se hace en una goroutine para no bloquear el scheduler
+	go func() {
+		resp, err := client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/swapOut", bodyRequest)
+		if err != nil {
+			slog.Error("Error enviando solicitud de swap out a Memoria", "PID", pcb.PID, "error", err)
+			return
+		}
+		defer resp.Body.Close()
+		slog.Debug("Memoria confirmó recepción de solicitud de swap out", "PID", pcb.PID, "status", resp.StatusCode)
+	}()
 }
 
 func AddProcessToReady(pcb *models.PCB) {
@@ -293,7 +321,7 @@ func AddProcessToReady(pcb *models.PCB) {
 }
 
 func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
-	models.SchedulerMutex.Lock()
+	//models.SchedulerMutex.Lock()
 
 	pcb.LastSyscallParams = syscallRequest.Values
 	deviceName := syscallRequest.Values[0]
@@ -329,13 +357,14 @@ func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	}
 
 	sleepTime, _ := strconv.Atoi(syscallRequest.Values[1])
-	models.SchedulerMutex.Unlock()
+	//models.SchedulerMutex.Unlock()
 	go DispatchIORequest(pcb.PID, sleepTime, device)
 }
 
 func NotifyToReady() {
-	//select {
-	models.NotifyReady <- 1
-	//default:
-	//}
+	// Usamos un select con default para que el envío no sea bloqueante.
+	select {
+	case models.NotifyReady <- 1:
+	default:
+	}
 }
