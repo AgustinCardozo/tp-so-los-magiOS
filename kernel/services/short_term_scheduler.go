@@ -153,65 +153,48 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 	models.SchedulerMutex.Lock() // Tomamos el lock para todas las transiciones
 
 	pcb.PC = result.PC
-	if (models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT") &&
-		result.StatusCodePCB != models.NeedInterrupt && result.StatusCodePCB != models.NeedReplan {
-		// 1. Guardamos la estimación anterior (Est(n)) antes de que se modifique.
-		estimacionAnterior := pcb.RafagaEstimada
-
-		// 2. Actualizamos la ráfaga real (R(n)) con el valor que retornó la CPU.
-		pcb.RafagaReal = result.ExecutionTimeMs
-
-		// 3. Calculamos la nueva estimación (Est(n+1)) usando la estimación ANTERIOR.
-		pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*estimacionAnterior
-
-		// DEBUG (Opcional pero recomendado) Agrega un log para depurar y verificar los valores.
-		slog.Info("SJF Estimate updated", "PID", pcb.PID, "OldEst", estimacionAnterior, "RealBurst", pcb.RafagaReal, "NewEst", pcb.RafagaEstimada)
-	}
 
 	switch result.StatusCodePCB {
 	case models.NeedReplan, models.NeedInterrupt:
-		// Si el proceso fue desalojado por SRT, debemos actualizar su ráfaga
-		// estimada para que represente el tiempo que realmente le quedaba.
 		if models.KernelConfig.SchedulerAlgorithm == "SRT" && result.StatusCodePCB == models.NeedInterrupt {
-			// Calculamos el tiempo que el proceso ya ejecutó en esta ráfaga.
+			// Cuando es desalojado, solo acumulamos el tiempo consumido.
+			// NO tocamos la RafagaEstimada.
 			tiempoEjecutado := float32(time.Since(pcb.ExecutionStartTime).Milliseconds())
-			// Calculamos la ráfaga restante.
-			rafagaRestante := pcb.RafagaEstimada - tiempoEjecutado
-
-			// Nos aseguramos de que la ráfaga restante no sea negativa.
-			if rafagaRestante < 0 {
-				rafagaRestante = 0
-			}
-
-			// Log de depuración (muy útil para verificar que funciona).
-			slog.Debug("SRT: Proceso desalojado, actualizando ráfaga a tiempo restante.", "PID", pcb.PID, "EstimacionAnterior", pcb.RafagaEstimada, "TiempoRestante", rafagaRestante)
-
-			// ¡La corrección clave! Actualizamos la ráfaga estimada del PCB.
-			pcb.RafagaEstimada = rafagaRestante
+			pcb.BurstTimeConsumed += tiempoEjecutado
+			slog.Debug("SRT: Proceso desalojado, acumulando tiempo de ráfaga.", "PID", pcb.PID, "EjecutadoAhora", tiempoEjecutado, "TotalConsumido", pcb.BurstTimeConsumed)
 		}
 
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
 		MoveProcessToState(pcb.PID, models.EstadoReady, false)
+
 	case models.NeedFinish:
 		slog.Info(fmt.Sprintf("## (%d) - Terminando ejecución, pasando a EXIT", pcb.PID))
 		EndProcess(pcb, "Finalización solicitada por el proceso")
+
 	case models.NeedExecuteSyscall:
 		slog.Info(fmt.Sprintf("## (%d) - Solicitó syscall: %s", result.SyscallRequest.Pid, result.SyscallRequest.Type))
 
 		if result.SyscallRequest.Type == "IO" {
-			// 1. Mueve el proceso al estado BLOCKED.
+			// La ráfaga terminó. Aquí es donde se debe actualizar la estimación.
+			if models.KernelConfig.SchedulerAlgorithm == "SJF" || models.KernelConfig.SchedulerAlgorithm == "SRT" {
+				estimacionAnterior := pcb.RafagaEstimada
+				// La ráfaga real es lo que ejecutó ahora MÁS lo que había consumido antes.
+				pcb.RafagaReal = result.ExecutionTimeMs + pcb.BurstTimeConsumed
+				pcb.RafagaEstimada = models.KernelConfig.Alpha*pcb.RafagaReal + (1-models.KernelConfig.Alpha)*estimacionAnterior
+
+				// Reiniciamos el contador para la próxima ráfaga.
+				pcb.BurstTimeConsumed = 0
+
+				slog.Info("SJF/SRT Estimate updated", "PID", pcb.PID, "OldEst", estimacionAnterior, "RealBurst", pcb.RafagaReal, "NewEst", pcb.RafagaEstimada)
+			}
+
 			movedPCB, success, err := MoveProcessToState(pcb.PID, models.EstadoBlocked, false)
 			if !success || err != nil {
 				slog.Error("Error al mover proceso a BLOCKED por IO, finalizando...", "pid", pcb.PID, "error", err)
 				EndProcess(pcb, "Error de estado interno")
 			} else {
-				// 2. Loguea el motivo de bloqueo (Log obligatorio). [cite: 66]
 				slog.Info(fmt.Sprintf("## (%d) - Bloqueado por IO: %s", movedPCB.PID, result.SyscallRequest.Values[0]))
-
-				// 3. Inicia el temporizador que eventualmente suspenderá el proceso.
 				StartSuspensionTimer(movedPCB)
-
-				// 4. Despacha la operación de I/O al dispositivo.
 				HandleIO(movedPCB, result.SyscallRequest)
 			}
 		}
@@ -222,7 +205,7 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 
 	// Limpiamos el flag de interrupción pendiente junto con el estado de la CPU.
 	cpuToUpdate, found := models.ConnectedCpuMap.Get(CPUID)
-	if found { // Es mejor verificar con la variable booleana 'found'
+	if found {
 		cpuToUpdate.PendingInterruption = false
 	}
 

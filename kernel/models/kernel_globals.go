@@ -54,19 +54,20 @@ const (
 )
 
 type PCB struct {
-	PID               uint                     // Identificador único del proceso
-	ParentPID         int                      // Identificador del proceso padre
-	PC                int                      // Program Counter
-	ME                map[Estado]int           // Métricas de Estado: cuántas veces pasó por cada estado
-	MT                map[Estado]time.Duration // Métricas de Tiempo por Estado
-	EstadoActual      Estado                   // Para saber en qué estado está actualmente
-	UltimoCambio      time.Time                // Para medir el tiempo que pasa en cada estado
-	PseudocodePath    string
-	RafagaReal        float32  // Duración real de la rafaga actual
-	Size              int      // Tamaño del proceso en memoria
-	RafagaEstimada    float32  // Estimación de la próxima rafaga
-	LastSyscallParams []string // Para guardar los parámetros de la última syscall (ej: ["DISCO", "3000"])
+	PID                uint                     // Identificador único del proceso
+	ParentPID          int                      // Identificador del proceso padre
+	PC                 int                      // Program Counter
+	ME                 map[Estado]int           // Métricas de Estado: cuántas veces pasó por cada estado
+	MT                 map[Estado]time.Duration // Métricas de Tiempo por Estado
+	EstadoActual       Estado                   // Para saber en qué estado está actualmente
+	UltimoCambio       time.Time                // Para medir el tiempo que pasa en cada estado
+	PseudocodePath     string
+	RafagaReal         float32  // Duración real de la rafaga actual
+	Size               int      // Tamaño del proceso en memoria
+	RafagaEstimada     float32  // Estimación de la próxima rafaga
+	LastSyscallParams  []string // Para guardar los parámetros de la última syscall (ej: ["DISCO", "3000"])
 	ExecutionStartTime time.Time
+	BurstTimeConsumed  float32 //cuánto tiempo de CPU ya ha consumido un proceso en su ráfaga actual antes de ser desalojado.
 }
 
 type MemoryRequest struct {
