@@ -102,14 +102,18 @@ func InterruptProcessHandler() func(http.ResponseWriter, *http.Request) {
 		slog.Debug("Interrupción recibida", slog.Int("pid", pid))
 		slog.Info("##Llega interrupción al puerto Interrupt")
 
+		// Se verifica si el proceso a interrumpir sigue siendo el que está en ejecución.
+		// Es una condición de carrera válida que la interrupción llegue tarde.
 		if pid == models.InterruptControl.PID {
-			slog.Debug("Interrupción informada al cpu", slog.Int("pid", pid))
+			slog.Debug("Interrupción necesaria. Marcando para desalojo.", slog.Int("pid", pid))
 			models.InterruptControl.InterruptPending = true
-			w.WriteHeader(http.StatusOK)
 		} else {
-			slog.Error("No existe ese proceso ejecutandose en esta cpu para interrumpirlo", slog.Int("pid", pid))
-			w.WriteHeader(http.StatusBadRequest)
+			// Si el PID no coincide, significa que el proceso ya terminó su ráfaga por otro motivo (ej. syscall).
+			// La interrupción llegó tarde y ya no es necesaria. No se considera un error.
+			slog.Warn("Se recibió interrupción para un proceso que ya no está en ejecución. Ignorando.", "pid_a_interrumpir", pid, "pid_actual", models.InterruptControl.PID)
 		}
 
+		// En ambos casos, la solicitud fue procesada correctamente por la CPU.
+		w.WriteHeader(http.StatusOK)
 	}
 }

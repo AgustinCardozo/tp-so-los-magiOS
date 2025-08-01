@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"time"
 )
 
 // DoRequest es una función genérica para realizar peticiones HTTP (GET, POST, PUT, DELETE, etc.) desde un cliente.
@@ -33,9 +34,11 @@ import (
 //		fmt.Printf("Response: %s", string(responseBody))
 //	}
 func DoRequest(port int, ip string, metodo string, query string, bodies ...[]byte) (*http.Response, error) {
-	// Se declara un nuevo cliente
-	cliente := &http.Client{}
 
+	// Se declara un nuevo cliente
+	cliente := &http.Client{
+		Timeout: 15 * time.Second, // O cualquier otra duración sensata
+	}
 	// Se declara la url a utilizar (depende de una ip y un puerto).
 	url := fmt.Sprintf("http://%s:%d/%s", ip, port, query)
 

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	ioModel "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/io/models"
+	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	kernelModels "github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/kernel/models"
 	"github.com/sisoputnfrba/tp-2025-1c-Los-magiOS/utils/web/client"
 )
@@ -69,6 +70,9 @@ func dispatchToDevice(pcb *kernelModels.PCB, device *ioModel.Device, time int) {
 		_, err = client.DoRequest(device.Port, device.Ip, "POST", "io", body)
 		if err != nil {
 			slog.Error("Error de comunicación con el módulo de I/O. Finalizando proceso.", "dispositivo", device.Name, "PID", pcb.PID)
+
+			models.ConnectedDeviceManager.MarkAsFreeByPort(device.Port)
+
 			TransitionProcessState(pcb, kernelModels.EstadoExit)
 			StartLongTermScheduler()
 		}
