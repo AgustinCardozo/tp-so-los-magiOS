@@ -106,12 +106,15 @@ func SelectToExecute() bool {
 
 			if procesoMasCortoEnReady.RafagaEstimada < rafagaRestante {
 				cpuAInterrumpir := models.ConnectedCpuMap.GetCPUByPid(processToInterrupt.PID)
-				if cpuAInterrumpir != nil {
+				if cpuAInterrumpir != nil && !cpuAInterrumpir.PendingInterruption {
 					// Guardamos la decisión y los datos necesarios.
 					interrupt = true
 					pidToInterrupt = processToInterrupt.PID
 					cpuPort = cpuAInterrumpir.Port
 					cpuIp = cpuAInterrumpir.Ip
+
+					// 2. ESTABLECER el flag para bloquear otras decisiones idénticas.
+					cpuAInterrumpir.PendingInterruption = true
 				}
 			}
 		}
@@ -217,8 +220,14 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 		}
 	}
 
-	models.SchedulerMutex.Unlock()
+	// Limpiamos el flag de interrupción pendiente junto con el estado de la CPU.
+	cpuToUpdate, found := models.ConnectedCpuMap.Get(CPUID)
+	if found { // Es mejor verificar con la variable booleana 'found'
+		cpuToUpdate.PendingInterruption = false
+	}
+
 	models.ConnectedCpuMap.MarkAsFree(CPUID)
+	models.SchedulerMutex.Unlock()
 	NotifyToReady()
 }
 

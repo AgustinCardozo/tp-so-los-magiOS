@@ -57,12 +57,13 @@ type InterruptData struct {
 }
 
 type CpuN struct {
-	Port         int
-	Ip           string
-	Id           int
-	IsFree       bool
-	PIDExecuting uint
-	PIDRafaga    float32
+	Port                int
+	Ip                  string
+	Id                  int
+	IsFree              bool
+	PIDExecuting        uint
+	PIDRafaga           float32
+	PendingInterruption bool
 }
 
 // Para la instrucción READ
