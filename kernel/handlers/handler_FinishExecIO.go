@@ -84,9 +84,28 @@ func FinishExecIOHandler() func(http.ResponseWriter, *http.Request) {
 			}
 
 		case models.EstadoSuspendidoBlocked:
-			slog.Info("Proceso en espera estaba suspendido. Moviendo a SUSPEND_READY.", "pid", pcb.PID)
-			services.MoveProcessToState(pcb.PID, models.EstadoSuspendidoReady, false)
-			services.NotifyToMediumScheduler()
+			// El proceso está suspendido, pero ahora le toca usar la E/S.
+			// Se le envía la orden de E/S y se mantiene en SUSPEND_BLOCKED.
+			// Solo pasará a SUSPEND_READY cuando esta E/S termine.
+			slog.Info("Iniciando E/S para el siguiente proceso en espera (estado SUSPEND_BLOCKED)", "pid", nextPid, "device", req.Name)
+			deviceToUse, deviceIndex, deviceFound := models.ConnectedDeviceList.Find(func(d ioModels.Device) bool {
+				return d.Name == req.Name && d.IsFree
+			})
+
+			if !deviceFound {
+				slog.Error("No se encontró un dispositivo libre para proceso suspendido.", "device_name", req.Name)
+			} else {
+				deviceToUse.IsFree = false
+				deviceToUse.PID = uint(nextPid)
+				models.ConnectedDeviceList.Set(deviceIndex, deviceToUse)
+				sleepTime, err := strconv.Atoi(pcb.LastSyscallParams[1])
+				if err != nil {
+					services.EndProcess(pcb, "Error en parámetros de IO de proceso suspendido")
+				} else {
+					// Despachamos la solicitud de E/S. El proceso sigue en SUSPEND_BLOCKED.
+					go services.DispatchIORequest(uint(nextPid), sleepTime, deviceToUse)
+				}
+			}
 
 		default:
 			slog.Error("Proceso en espera de IO en estado inesperado. Finalizando.", "pid", pcb.PID, "estado", pcb.EstadoActual)

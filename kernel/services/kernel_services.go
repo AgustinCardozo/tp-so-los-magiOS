@@ -309,9 +309,7 @@ func UnblockSyscallBlocked(pid uint) (bool, bool, string) {
 	TransitionState(pcb, models.EstadoSuspendidoReady)
 	models.QueueSuspReady.Add(pcb)
 	slog.Debug("Proceso agregado a la cola SUSPENDED_READY", "pid", pid)
-
-	NotifyToMediumScheduler()
-
+	StartLongTermScheduler()
 	return true, false, "" // success=true, movedToReady=false
 }
 

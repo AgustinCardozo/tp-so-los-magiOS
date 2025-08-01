@@ -27,105 +27,113 @@ func StartLongTermScheduler() {
 
 }
 
-// Planificador de largo plazo
+// Planificador de largo plazo - Versión Final
 func longTermScheduler() {
 	for {
 		slog.Debug("LTS: --- Esperando notificación ---")
-		// 1. Espera una señal para empezar a trabajar.
 		<-models.NotifyLongScheduler
-		slog.Debug("LTS: Notificación recibida. Revisando cola EXIT.")
-		slog.Debug("Planificador de Largo Plazo reactivado.")
+		slog.Debug("LTS: Notificación recibida. Iniciando ciclo de planificación.")
 
-		// 2. Bucle de trabajo: sigue activo mientras haya procesos en EXIT.
+		// Procesa la cola de salida
 		for models.QueueExit.Size() > 0 {
-			slog.Debug("LTS: Proceso encontrado en EXIT. Llamando a FinishProcess.")
 			FinishProcess()
 		}
-		slog.Debug("LTS: Cola EXIT vacía. Esperando en FinalizationWg...")
 		models.FinalizationWg.Wait()
-		slog.Debug("LTS: FinalizationWg liberado. Verificando si todas las colas están vacías.")
 
-		// Log del estado de todas las colas justo antes de la decisión final
-		slog.Debug("LTS: Estado actual de las colas",
-			"New", models.QueueNew.Size(),
-			"Ready", models.QueueReady.Size(),
-			"Exec", models.QueueExec.Size(),
-			"Blocked", models.QueueBlocked.Size(),
-			"SuspReady", models.QueueSuspReady.Size(),
-			"SuspBlocked", models.QueueSuspBlocked.Size(),
-			"Exit", models.QueueExit.Size(),
-		)
-
-		// 3. Comprobación de finalización
+		// Comprueba si el sistema debe finalizar
 		if areAllQueuesEmpty() {
 			slog.Info("Todas las colas de procesos están vacías. Finalizando ejecución del Kernel.")
-			close(models.StopScheduler) // Avisa a los otros para que se detengan
+			close(models.StopScheduler)
 			models.Done <- true
 			return
 		}
-		slog.Debug("LTS: Aún hay procesos activos. Volviendo a planificar.")
-		// Prioridad 1: Procesos que vuelven de suspensión.
-		if models.QueueSuspReady.Size() > 0 {
-			NotifyToMediumScheduler()
+
+		slog.Debug("LTS: Aún hay procesos activos. Iniciando ciclo de admisión a memoria.")
+
+		// Bucle de Admisión con Prioridades Estrictas
+		for {
+			admittedInThisIteration := false
+
+			// Prioridad 1: Procesar la cola SUSP_READY [cite: 31, 63]
+			if models.QueueSuspReady.Size() > 0 {
+				var admitted bool
+				switch models.KernelConfig.NewAlgorithm {
+				case "FIFO":
+					admitted = mediumScheduleFIFO()
+				case "PMCP":
+					admitted = mediumScheduleShortestFirst()
+				default:
+					admitted = mediumScheduleFIFO()
+				}
+				if admitted {
+					admittedInThisIteration = true
+				}
+			}
+
+			// Prioridad 2: Procesar la cola NEW solo si AMBAS colas de suspendidos están vacías [cite: 32, 64]
+			if !admittedInThisIteration && models.QueueSuspReady.Size() == 0 && models.QueueSuspBlocked.Size() == 0 && models.QueueNew.Size() > 0 {
+				if runScheduler() {
+					admittedInThisIteration = true
+				}
+			}
+
+			// Si no se pudo admitir nada en esta iteración (por falta de memoria o candidatos),
+			// salimos del bucle para esperar una nueva notificación.
+			if !admittedInThisIteration {
+				break
+			}
 		}
 
-		// Prioridad 2: Procesos que necesitan ser suspendidos.
-		if models.QueueSuspBlocked.Size() > 0 {
-			NotifyToMediumScheduler()
-		}
+		slog.Debug("LTS: Ciclo de admisión finalizado.")
 
-		// Prioridad 3: Procesos en READY que necesitan una CPU.
+		// Notificar al planificador de corto plazo si hay nuevos procesos listos
 		if models.QueueReady.Size() > 0 {
 			NotifyToReady()
-		}
-
-		// Prioridad 4: Solo si NO hay procesos esperando para volver de suspensión,
-		// se admiten procesos desde NEW.
-		if models.QueueSuspReady.Size() == 0 && models.QueueNew.Size() > 0 {
-			runScheduler()
 		}
 	}
 }
 
-func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) {
-
+func admitProcess(process *models.PCB, fromQueue *list.ArrayList[*models.PCB]) bool {
+	// 1. Verificar si hay espacio en Memoria.
 	success, err := requestMemorySpace(process.PID, process.Size)
 	if err != nil {
-		slog.Error("Error al contactar Memoria", "PID", process.PID, "error", err)
-		return
+		slog.Error("Error al contactar Memoria para verificar espacio", "PID", process.PID, "error", err)
+		return false // Fallo la comunicación
 	}
 	if !success {
 		slog.Debug("Memoria insuficiente para proceso, se mantiene en NEW", "PID", process.PID)
-		// No se remueve de la cola, se mantiene en NEW para reintentar luego
-		return
+		return false // No hay espacio, no se admitió
 	}
-	// Hay espacio → se carga efectivamente el PCB en Memoria
+
+	// 2. Si hay espacio, solicitar a Memoria que cargue el PCB y sus instrucciones.
 	request := models.MemoryRequest{
 		PID:  process.PID,
 		Size: process.Size,
 		Path: process.PseudocodePath,
 	}
-
 	body, err := json.Marshal(request)
 	if err != nil {
-		slog.Error("Error al serializar MemoryRequest", "error", err)
-		return
+		slog.Error("Error al serializar MemoryRequest para cargar pcb", "error", err)
+		return false
 	}
-
 	_, err = client.DoRequest(models.KernelConfig.PortMemory, models.KernelConfig.IpMemory, "POST", "memoria/cargarpcb", body)
 	if err != nil {
-		slog.Error("Error enviando request a Memoria", "error", err)
-		return
+		slog.Error("Error enviando request 'cargarpcb' a Memoria", "error", err)
+		return false
 	}
+
+	// 3. Si todo fue exitoso, mover el proceso de NEW a READY.
 	models.SchedulerMutex.Lock()
 	defer models.SchedulerMutex.Unlock()
 
-	index := findProcessIndexByPID(fromQueue, process.PID)
-	if index != -1 {
-		fromQueue.Remove(index)
-	}
+	// Es seguro remover de la cola NEW.
+	fromQueue.RemoveWhere(func(p *models.PCB) bool { return p.PID == process.PID })
+
 	TransitionState(process, models.EstadoReady)
 	AddProcessToReady(process)
+
+	// El proceso fue admitido exitosamente.
+	return true
 }
 
 func findProcessIndexByPID(queue *list.ArrayList[*models.PCB], pid uint) int {
@@ -138,29 +146,32 @@ func findProcessIndexByPID(queue *list.ArrayList[*models.PCB], pid uint) int {
 	return -1 // no encontrado
 }
 
-func runScheduler() {
+func runScheduler() bool {
+	// Esta función ahora devuelve 'true' si un proceso fue admitido exitosamente,
+	// y 'false' en caso contrario.
 	switch models.KernelConfig.NewAlgorithm {
 	case "FIFO":
-		scheduleFIFO()
+		return scheduleFIFO()
 	case "PMCP":
-		scheduleShortestFirst()
+		return scheduleShortestFirst()
 	default:
 		slog.Warn("Algoritmo no reconocido, utilizando FIFO por defecto")
-		scheduleFIFO()
+		return scheduleFIFO()
 	}
 }
 
-func scheduleFIFO() {
+func scheduleFIFO() bool {
 	if models.QueueNew.Size() == 0 {
-		return
+		return false
 	}
 	pcb, _ := models.QueueNew.Get(0)
-	admitProcess(pcb, models.QueueNew)
+	// Devuelve directamente el resultado de admitProcess.
+	return admitProcess(pcb, models.QueueNew)
 }
 
-func scheduleShortestFirst() {
+func scheduleShortestFirst() bool {
 	if models.QueueNew.Size() == 0 {
-		return
+		return false
 	}
 
 	indexMin := 0
@@ -175,8 +186,8 @@ func scheduleShortestFirst() {
 	}
 
 	process, _ := models.QueueNew.Get(indexMin)
-	processPtr := process
-	admitProcess(processPtr, models.QueueNew)
+	// Devuelve directamente el resultado de admitProcess.
+	return admitProcess(process, models.QueueNew)
 }
 
 // Esta función verifica si todas las colas están vacías
