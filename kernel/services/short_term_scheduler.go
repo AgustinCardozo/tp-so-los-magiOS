@@ -167,6 +167,26 @@ func runProcessInCPU(pcb *models.PCB, cpu cpuModels.CpuN, CPUID string) {
 
 	switch result.StatusCodePCB {
 	case models.NeedReplan, models.NeedInterrupt:
+		// Si el proceso fue desalojado por SRT, debemos actualizar su ráfaga
+		// estimada para que represente el tiempo que realmente le quedaba.
+		if models.KernelConfig.SchedulerAlgorithm == "SRT" && result.StatusCodePCB == models.NeedInterrupt {
+			// Calculamos el tiempo que el proceso ya ejecutó en esta ráfaga.
+			tiempoEjecutado := float32(time.Since(pcb.ExecutionStartTime).Milliseconds())
+			// Calculamos la ráfaga restante.
+			rafagaRestante := pcb.RafagaEstimada - tiempoEjecutado
+
+			// Nos aseguramos de que la ráfaga restante no sea negativa.
+			if rafagaRestante < 0 {
+				rafagaRestante = 0
+			}
+
+			// Log de depuración (muy útil para verificar que funciona).
+			slog.Debug("SRT: Proceso desalojado, actualizando ráfaga a tiempo restante.", "PID", pcb.PID, "EstimacionAnterior", pcb.RafagaEstimada, "TiempoRestante", rafagaRestante)
+
+			// ¡La corrección clave! Actualizamos la ráfaga estimada del PCB.
+			pcb.RafagaEstimada = rafagaRestante
+		}
+
 		slog.Info(fmt.Sprintf("## (%d) - Replanificando/Desalojado, pasando a READY", pcb.PID))
 		MoveProcessToState(pcb.PID, models.EstadoReady, false)
 	case models.NeedFinish:

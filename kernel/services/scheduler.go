@@ -54,7 +54,7 @@ func longTermScheduler() {
 		for {
 			admittedInThisIteration := false
 
-			// Prioridad 1: Procesar la cola SUSP_READY [cite: 31, 63]
+			// Prioridad 1: Procesar la cola SUSP_READY
 			if models.QueueSuspReady.Size() > 0 {
 				var admitted bool
 				switch models.KernelConfig.NewAlgorithm {
@@ -70,7 +70,8 @@ func longTermScheduler() {
 				}
 			}
 
-			// Prioridad 2: Procesar la cola NEW solo si AMBAS colas de suspendidos están vacías [cite: 32, 64]
+			// Prioridad 2: Procesar la cola NEW solo si AMBAS colas de suspendidos están vacías
+			// ✅ AQUI VA LA REGLA ADICIONAL Y CRÍTICA
 			if !admittedInThisIteration && models.QueueSuspReady.Size() == 0 && models.QueueSuspBlocked.Size() == 0 && models.QueueNew.Size() > 0 {
 				if runScheduler() {
 					admittedInThisIteration = true
