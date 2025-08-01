@@ -332,7 +332,6 @@ func HandleIO(pcb *models.PCB, syscallRequest models.SyscallRequest) {
 	})
 	if !exists {
 		slog.Error("Dispositivo de IO no encontrado en el sistema. Finalizando proceso.", "PID", pcb.PID, "device", deviceName)
-		TransitionState(pcb, models.EstadoExit)
 		EndProcess(pcb, "Dispositivo de IO no encontrado")
 		return
 	}
